@@ -8,6 +8,61 @@
 </head>
 <body>
   <main class="workshop-shell" aria-label="Ember Pyrometer game">
+    <header class="hud-strip" aria-label="Game status HUD">
+      <div class="hud-card hud-level" id="hud-level-card">
+        <span class="hud-label">LEVEL</span>
+        <div class="hud-value-row">
+          <span class="hud-value" id="hud-level">1</span>
+          <span class="hud-sub" id="hud-level-zones">0/2 ZONES</span>
+        </div>
+      </div>
+
+      <div class="hud-card hud-player">
+        <span class="hud-label">PLAYER</span>
+        <div class="hud-value-row">
+          <span class="status-dot" id="hud-player-dot"></span>
+          <span class="hud-value hud-value-sm" id="hud-player-status">READY</span>
+        </div>
+        <span class="hud-sub" id="hud-player-zone">AT BELLOWS</span>
+      </div>
+
+      <div class="hud-card hud-temp" id="hud-temp-card">
+        <span class="hud-label">CORE TEMP</span>
+        <div class="hud-value-row">
+          <span class="hud-value" id="hud-core-temp">680°C</span>
+          <span class="hud-badge is-safe" id="hud-temp-state">SAFE</span>
+        </div>
+        <span class="hud-sub" id="hud-forge-temp">FORGE 640°C</span>
+      </div>
+
+      <div class="hud-card hud-score">
+        <span class="hud-label">SCORE</span>
+        <div class="hud-value-row">
+          <span class="hud-value" id="hud-score">0000</span>
+          <span class="hud-sub" id="hud-best">BEST 0000</span>
+        </div>
+        <span class="hud-sub" id="hud-stability">STAB 100%</span>
+      </div>
+
+      <div class="hud-card hud-progress">
+        <div class="hud-progress-head">
+          <span class="hud-label">PROGRESS</span>
+          <span class="hud-sub" id="hud-progress-pct">0%</span>
+        </div>
+        <div class="hud-bar-track" aria-hidden="true">
+          <div class="hud-bar-fill" id="hud-progress-fill"></div>
+        </div>
+        <span class="hud-sub" id="hud-zone-name">ZONE · TEMPER</span>
+      </div>
+    </header>
+
+    <div class="objective-bar" id="objective-bar" role="status" aria-live="polite">
+      <span class="objective-tag">OBJECTIVE</span>
+      <span class="objective-text" id="hud-objective">
+        Press ENTER or click to start. Match filament nodes to regulate the kiln and protect the fragile core.
+      </span>
+    </div>
+
     <div class="canvas-frame">
       <canvas
         id="game-canvas"
@@ -27,6 +82,7 @@
         </button>
       </div>
     </div>
+
     <footer class="control-hint" aria-hidden="true">
       <span><kbd>A</kbd><kbd>D</kbd> / <kbd>&larr;</kbd><kbd>&rarr;</kbd> Move</span>
       <span class="dot">&bull;</span>

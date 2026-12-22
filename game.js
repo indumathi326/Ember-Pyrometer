@@ -73,6 +73,29 @@
   const pauseBtn = document.getElementById('btn-pause');
   const pauseLabel = document.getElementById('pause-label');
 
+  // Responsive HUD DOM references
+  const hud = {
+    level: document.getElementById('hud-level'),
+    levelZones: document.getElementById('hud-level-zones'),
+    playerStatus: document.getElementById('hud-player-status'),
+    playerDot: document.getElementById('hud-player-dot'),
+    playerZone: document.getElementById('hud-player-zone'),
+    tempCard: document.getElementById('hud-temp-card'),
+    coreTemp: document.getElementById('hud-core-temp'),
+    tempState: document.getElementById('hud-temp-state'),
+    forgeTemp: document.getElementById('hud-forge-temp'),
+    score: document.getElementById('hud-score'),
+    best: document.getElementById('hud-best'),
+    stability: document.getElementById('hud-stability'),
+    progressPct: document.getElementById('hud-progress-pct'),
+    progressFill: document.getElementById('hud-progress-fill'),
+    zoneName: document.getElementById('hud-zone-name'),
+    objectiveBar: document.getElementById('objective-bar'),
+    objective: document.getElementById('hud-objective'),
+    lastSyncTime: -1,
+  };
+  const ZONES_PER_LEVEL = 2;
+
   // High-DPI scaling helper (keeps logical 960x540 crisp)
   function configureCanvasResolution() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -242,6 +265,7 @@
     mode: MODE.MENU,
     time: 0,
     elapsed: 0,
+    level: 1,
     score: 0,
     highScore: loadHighScore(),
     temperature: START_TEMP,
@@ -1470,6 +1494,7 @@
     audio.unlock();
     state.mode = MODE.PLAYING;
     state.elapsed = 0;
+    state.level = 1;
     state.score = 0;
     state.temperature = START_TEMP;
     state.stability = 100;
@@ -1487,6 +1512,7 @@
     applyKilnZoneTargets(0);
     evaluateKilnColorMatch(false);
     state.nodeSparks = [];
+    syncDomHud(true);
     state.player.x = 590;
     state.player.y = 422;
     state.player.vx = 0;
@@ -1507,9 +1533,11 @@
     if (state.mode === MODE.PLAYING) {
       state.mode = MODE.PAUSED;
       updateControlLabels();
+      syncDomHud(true);
     } else if (state.mode === MODE.PAUSED) {
       state.mode = MODE.PLAYING;
       updateControlLabels();
+      syncDomHud(true);
     }
   }
 
@@ -1686,6 +1714,14 @@
       });
     }
 
+    // Advance level every ZONES_PER_LEVEL regulated zones
+    const newLevel = 1 + Math.floor(k.zonesCompleted / ZONES_PER_LEVEL);
+    const leveledUp = newLevel > state.level;
+    if (leveledUp) {
+      state.level = newLevel;
+      state.score += 100;
+    }
+
     // Pick next distinct kiln zone recipe & vent excess core pressure safely
     if (k.coreTemp > KILN_TEMP.SAFE_HIGH - 60) {
       recordKilnTempDelta(-62, '#7dffb2');
@@ -1695,10 +1731,17 @@
     k.coreIntegrity = clamp(k.coreIntegrity + 12, 0, 100);
     const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
     applyKilnZoneTargets(nextIdx);
-    showKilnFeedback(`ZONE LOCKED! +150 · NEXT: ${k.name}`, '#ffe066', 2.0);
+    showKilnFeedback(
+      leveledUp
+        ? `LEVEL ${state.level}! +250 · NEXT: ${k.name}`
+        : `ZONE LOCKED! +150 · NEXT: ${k.name}`,
+      '#ffe066',
+      leveledUp ? 2.4 : 2.0
+    );
     audio.playZoneComplete();
     // Re-evaluate against the new zone without triggering mismatch buzz
     evaluateKilnColorMatch(false);
+    syncDomHud(true);
   }
 
   function setFilamentNodeColor(nodeIndex, colorIndex) {
@@ -1718,6 +1761,7 @@
 
     // Phase 5: Evaluate color match against active Kiln Zone recipe
     evaluateKilnColorMatch(true);
+    syncDomHud(true);
   }
 
   function cycleFilamentNode(nodeIndex) {
@@ -2102,7 +2146,121 @@
       }
     }
 
+    // Keep responsive HTML HUD synchronized at ~12 Hz during play
+    syncDomHud(false);
     input.justPressed.clear();
+  }
+
+  function getObjectiveText() {
+    const k = state.kiln;
+    const reqA = FILAMENT_COLORS[k.reqA].name;
+    const reqB = FILAMENT_COLORS[k.reqB].name;
+    if (state.mode === MODE.MENU) {
+      return 'Press ENTER or click to start. Match filament nodes to regulate the kiln and protect the fragile core.';
+    }
+    if (state.mode === MODE.PAUSED) {
+      return 'Game paused — press P or click to resume.';
+    }
+    if (state.mode === MODE.GAMEOVER) {
+      return `${state.failReason || 'Shift ended'} — Press ENTER or R to restart.`;
+    }
+    if (k.tempState === 'CRITICAL') {
+      return `CRITICAL! Core at ${Math.round(k.coreTemp)}°C (melt ${KILN_TEMP.MELT}°C) — Match A:${reqA} + B:${reqB} NOW to cool it!`;
+    }
+    if (k.matchStatus !== 'matched') {
+      if (k.isSwapped) {
+        return `Swapped! Flip A to ${reqA} and B to ${reqB} (keys 1 / 2 or click swatches) to regulate ${k.name}.`;
+      }
+      return `Match A:${reqA} + B:${reqB} (keys 1 / 2 or click swatches) to regulate Kiln Zone ${k.name}.`;
+    }
+    if (state.temperature < state.targetMin) {
+      return `Colors locked! Pump the bellows (SPACE / E) to bring the hearth into ${state.targetMin}–${state.targetMax}°C.`;
+    }
+    if (state.temperature > state.targetMax) {
+      return `Colors locked! Let the hearth cool back into ${state.targetMin}–${state.targetMax}°C while ${k.name} regulates.`;
+    }
+    return `Optimal heat & colors locked! Hold steady to complete Kiln Zone ${k.name} (${Math.round(k.regulation)}%).`;
+  }
+
+  function syncDomHud(force) {
+    if (!hud.level) return;
+    if (!force && state.time - hud.lastSyncTime < 0.085) return;
+    hud.lastSyncTime = state.time;
+
+    const k = state.kiln;
+    const p = state.player;
+    const zonesInLevel = k.zonesCompleted % ZONES_PER_LEVEL;
+
+    hud.level.textContent = String(state.level);
+    hud.levelZones.textContent = `${zonesInLevel}/${ZONES_PER_LEVEL} ZONES`;
+
+    // Player live status
+    const statusMap = {
+      idle: 'READY',
+      walk: 'WALKING',
+      run: 'SPRINTING',
+      pump: 'PUMPING',
+    };
+    const pLabel =
+      state.mode === MODE.PAUSED
+        ? 'PAUSED'
+        : state.mode === MODE.GAMEOVER
+          ? 'OFFLINE'
+          : statusMap[p.animState] || 'READY';
+    hud.playerStatus.textContent = pLabel;
+    hud.playerDot.className = 'status-dot';
+    if (p.animState === 'pump') {
+      hud.playerDot.classList.add('is-pump');
+    } else if (p.animState === 'walk' || p.animState === 'run') {
+      hud.playerDot.classList.add('is-active');
+    }
+    hud.playerZone.textContent =
+      p.nearBellows && state.mode === MODE.PLAYING ? 'AT BELLOWS' : `POS ${Math.round(p.x)},${Math.round(p.y)}`;
+
+    // Core & Forge temperatures
+    hud.coreTemp.textContent = `${Math.round(k.coreTemp)}°C`;
+    hud.forgeTemp.textContent = `FORGE ${Math.round(state.temperature)}°C`;
+    hud.tempState.textContent = k.tempState;
+
+    const badgeClass =
+      k.tempState === 'CRITICAL'
+        ? 'is-critical'
+        : k.tempState === 'DANGER'
+          ? 'is-danger'
+          : k.tempState === 'SAFE'
+            ? 'is-safe'
+            : 'is-cold';
+    hud.tempState.className = `hud-badge ${badgeClass}`;
+    hud.tempCard.className =
+      k.tempState === 'CRITICAL'
+        ? 'hud-card hud-temp is-critical'
+        : k.tempState === 'DANGER'
+          ? 'hud-card hud-temp is-danger'
+          : 'hud-card hud-temp';
+
+    // Score, Best & Core Stability
+    hud.score.textContent = String(Math.floor(state.score)).padStart(4, '0');
+    hud.best.textContent = `BEST ${String(Math.floor(state.highScore)).padStart(4, '0')}`;
+    hud.stability.textContent = `CORE STAB ${Math.round(k.coreIntegrity)}%`;
+
+    // Progress toward next Level (combines completed zones in level + active zone regulation)
+    const overallPct = Math.round(
+      clamp(((zonesInLevel + k.regulation / 100) / ZONES_PER_LEVEL) * 100, 0, 100)
+    );
+    hud.progressPct.textContent = `${overallPct}%`;
+    hud.progressFill.style.width = `${overallPct}%`;
+    hud.progressFill.className =
+      k.matchStatus === 'matched' ? 'hud-bar-fill is-matched' : 'hud-bar-fill';
+    hud.zoneName.textContent = `ZONE · ${k.name} (${Math.round(k.regulation)}%)`;
+
+    // Dynamic Objective Ribbon
+    hud.objective.textContent = getObjectiveText();
+    hud.objectiveBar.className = 'objective-bar';
+    if (state.mode === MODE.PLAYING && k.tempState === 'CRITICAL') {
+      hud.objectiveBar.classList.add('is-critical');
+    } else if (state.mode === MODE.PLAYING && k.matchStatus === 'matched') {
+      hud.objectiveBar.classList.add('is-matched');
+    }
   }
 
   function updatePlayerBlink(p, dt) {
@@ -2299,6 +2457,7 @@
       saveHighScore(state.highScore);
     }
     updateControlLabels();
+    syncDomHud(true);
     audio.playEndTone(false);
   }
 
@@ -4721,10 +4880,10 @@
       HEIGHT / 2 - 14
     );
 
-    g.font = '12.5px "Trebuchet MS", sans-serif';
+    g.font = '12px "Trebuchet MS", sans-serif';
     g.fillStyle = '#c4ab84';
     g.fillText(
-      `Core ${Math.round(state.kiln.coreTemp)}°C  ·  Stab ${Math.round(state.kiln.coreIntegrity)}%  ·  Zones ${state.kiln.zonesCompleted}  ·  ${state.elapsed.toFixed(1)}s`,
+      `LVL ${state.level}  ·  Core ${Math.round(state.kiln.coreTemp)}°C  ·  Stab ${Math.round(state.kiln.coreIntegrity)}%  ·  Zones ${state.kiln.zonesCompleted}`,
       WIDTH / 2,
       HEIGHT / 2 + 16
     );
@@ -4765,5 +4924,6 @@
   evaluateKilnColorMatch(false);
   seedAmbientParticles();
   updateControlLabels();
+  syncDomHud(true);
   requestAnimationFrame(gameLoop);
 })();
