@@ -333,7 +333,17 @@
     });
   }
 
-  // Pre-rendered static blacksmith bellows room background
+  // Secondary glowing annealing kiln center (right-mid background)
+  const KILN = {
+    x: 682,
+    y: 232,
+    w: 128,
+    h: 132,
+    mouthX: 746,
+    mouthY: 318,
+  };
+
+  // Pre-rendered static dark-industrial blacksmith bellows room background
   const bgCanvas = document.createElement('canvas');
   bgCanvas.width = WIDTH;
   bgCanvas.height = HEIGHT;
@@ -343,16 +353,16 @@
     const g = bgCtx;
     const rand = seededRandom(40219);
 
-    // 1. Base warm soot wall gradient
+    // 1. Deep dark-industrial charcoal-soot wall gradient
     const wallGrad = g.createLinearGradient(0, 0, 0, HORIZON_Y);
-    wallGrad.addColorStop(0, '#140f0d');
-    wallGrad.addColorStop(0.28, '#231a16');
-    wallGrad.addColorStop(0.75, '#2d211b');
-    wallGrad.addColorStop(1, '#241a15');
+    wallGrad.addColorStop(0, '#090707');
+    wallGrad.addColorStop(0.28, '#141111');
+    wallGrad.addColorStop(0.72, '#1d1716');
+    wallGrad.addColorStop(1, '#171211');
     g.fillStyle = wallGrad;
     g.fillRect(0, 0, WIDTH, HORIZON_Y);
 
-    // 2. Staggered masonry stone blocks
+    // 2. Staggered soot-darkened slate masonry blocks
     const rows = 13;
     const rowH = HORIZON_Y / rows;
     for (let r = 0; r < rows; r++) {
@@ -361,27 +371,25 @@
       let x = offset;
       while (x < WIDTH) {
         const w = 48 + Math.floor(rand() * 34);
-        const shade = Math.floor(rand() * 20) - 10;
-        const soot = Math.max(0, 1 - r / 5) * 14;
-        const red = clamp(50 + shade - soot, 22, 82);
-        const green = clamp(39 + Math.floor(shade * 0.8) - soot, 18, 66);
-        const blue = clamp(34 + Math.floor(shade * 0.7) - soot, 15, 58);
+        const shade = Math.floor(rand() * 14) - 7;
+        const soot = Math.max(0, 1 - r / 5) * 10;
+        const red = clamp(32 + shade - soot, 14, 52);
+        const green = clamp(27 + Math.floor(shade * 0.85) - soot, 12, 44);
+        const blue = clamp(26 + Math.floor(shade * 0.85) - soot, 12, 42);
 
         g.fillStyle = `rgb(${red}, ${green}, ${blue})`;
-        roundRectPath(g, x + 2, y + 2, w - 4, rowH - 4, 3);
+        roundRectPath(g, x + 2, y + 2, w - 4, rowH - 4, 2);
         g.fill();
 
-        // Top stone edge highlight
-        g.fillStyle = 'rgba(255, 220, 180, 0.045)';
-        g.fillRect(x + 4, y + 3, w - 8, 2);
+        // Subtle cool-slate top bevel & dark mortar bottom
+        g.fillStyle = 'rgba(200, 185, 175, 0.032)';
+        g.fillRect(x + 4, y + 3, w - 8, 1.5);
+        g.fillStyle = 'rgba(0, 0, 0, 0.36)';
+        g.fillRect(x + 4, y + rowH - 4, w - 8, 2);
 
-        // Bottom stone shadow edge
-        g.fillStyle = 'rgba(0, 0, 0, 0.28)';
-        g.fillRect(x + 4, y + rowH - 5, w - 8, 2);
-
-        // Occasional crack / chip detail
-        if (rand() < 0.22) {
-          g.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+        // Occasional weathered crack
+        if (rand() < 0.2) {
+          g.strokeStyle = 'rgba(0, 0, 0, 0.42)';
           g.lineWidth = 1;
           g.beginPath();
           const cx = x + 10 + rand() * (w - 20);
@@ -394,144 +402,594 @@
       }
     }
 
-    // 3. Recessed timber arch window / soot vent on far right upper wall
+    // 3. Riveted dark steel wall wainscoting panels behind lower machinery
+    g.fillStyle = '#151313';
+    g.fillRect(0, HORIZON_Y - 76, WIDTH, 76);
+    g.strokeStyle = '#292322';
+    g.lineWidth = 2;
+    for (let px = 0; px < WIDTH; px += 64) {
+      g.strokeRect(px + 2, HORIZON_Y - 74, 60, 70);
+      g.fillStyle = '#38302e';
+      g.beginPath();
+      g.arc(px + 8, HORIZON_Y - 68, 1.6, 0, Math.PI * 2);
+      g.arc(px + 56, HORIZON_Y - 68, 1.6, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 4. Cool slate-blue industrial barred factory vent (contrasts orange forge glow)
     g.save();
-    g.fillStyle = '#0e0b0a';
-    roundRectPath(g, 836, 128, 72, 108, 36);
+    g.fillStyle = '#09090b';
+    roundRectPath(g, 838, 76, 70, 78, 8);
     g.fill();
-    // Faint moonlit indigo haze through vent slats
-    const ventGrad = g.createLinearGradient(836, 128, 836, 236);
-    ventGrad.addColorStop(0, '#1a2433');
-    ventGrad.addColorStop(1, '#12161e');
+    const ventGrad = g.createLinearGradient(838, 76, 838, 154);
+    ventGrad.addColorStop(0, '#223142');
+    ventGrad.addColorStop(1, '#10161e');
     g.fillStyle = ventGrad;
-    roundRectPath(g, 842, 134, 60, 96, 30);
+    roundRectPath(g, 844, 82, 58, 66, 6);
     g.fill();
-    // Iron bars across vent
-    g.fillStyle = '#221c19';
-    for (let i = 0; i < 3; i++) {
-      g.fillRect(854 + i * 16, 132, 4, 100);
+    g.fillStyle = '#1b1919';
+    for (let i = 0; i < 4; i++) {
+      g.fillRect(842, 92 + i * 14, 62, 3.5);
     }
-    for (let i = 0; i < 3; i++) {
-      g.fillRect(840, 158 + i * 26, 64, 4);
+    for (let i = 0; i < 2; i++) {
+      g.fillRect(862 + i * 22, 80, 4, 70);
     }
-    // Stone frame trim
-    g.strokeStyle = '#3d3029';
-    g.lineWidth = 5;
-    roundRectPath(g, 836, 128, 72, 108, 36);
+    g.strokeStyle = '#332f2e';
+    g.lineWidth = 4;
+    roundRectPath(g, 838, 76, 70, 78, 8);
     g.stroke();
     g.restore();
 
-    // 4. Overhead dark timber roof beams & rafters
-    g.fillStyle = '#1d140f';
-    g.fillRect(0, 0, WIDTH, 40);
-    // Horizontal cross-beam
-    const beamGrad = g.createLinearGradient(0, 38, 0, 68);
-    beamGrad.addColorStop(0, '#3e291b');
-    beamGrad.addColorStop(0.55, '#2b1b11');
-    beamGrad.addColorStop(1, '#140c08');
-    g.fillStyle = beamGrad;
-    g.fillRect(0, 38, WIDTH, 28);
+    // 5. Overhead steel girder roof beam & bolted rafters
+    g.fillStyle = '#0d0b0b';
+    g.fillRect(0, 0, WIDTH, 34);
+    const girderGrad = g.createLinearGradient(0, 32, 0, 62);
+    girderGrad.addColorStop(0, '#3a3432');
+    girderGrad.addColorStop(0.2, '#211d1c');
+    girderGrad.addColorStop(0.82, '#1a1616');
+    girderGrad.addColorStop(1, '#332c29');
+    g.fillStyle = girderGrad;
+    g.fillRect(0, 32, WIDTH, 30);
+    // Steel girder rivets
+    g.fillStyle = '#534945';
+    for (let rx = 20; rx < WIDTH; rx += 36) {
+      g.beginPath();
+      g.arc(rx, 38, 1.5, 0, Math.PI * 2);
+      g.arc(rx, 56, 1.5, 0, Math.PI * 2);
+      g.fill();
+    }
 
-    // Diagonal rafters
-    g.fillStyle = '#241710';
-    for (const rx of [90, 310, 560, 790]) {
-      g.save();
+    // Diagonal steel roof truss braces
+    g.strokeStyle = '#231f1e';
+    g.lineWidth = 6;
+    for (const rx of [90, 310, 520, 740]) {
       g.beginPath();
       g.moveTo(rx, 0);
-      g.lineTo(rx + 26, 0);
-      g.lineTo(rx + 58, 66);
-      g.lineTo(rx + 32, 66);
-      g.closePath();
-      g.fill();
-      g.restore();
+      g.lineTo(rx + 42, 34);
+      g.moveTo(rx + 42, 0);
+      g.lineTo(rx, 34);
+      g.stroke();
     }
 
-    // Iron bracket straps on horizontal beam
-    for (const bx of [190, 448, 696, 892]) {
-      g.fillStyle = '#2e2a28';
-      g.fillRect(bx, 36, 12, 32);
-      g.fillStyle = '#62564f';
-      g.beginPath();
-      g.arc(bx + 6, 44, 2, 0, Math.PI * 2);
-      g.arc(bx + 6, 60, 2, 0, Math.PI * 2);
-      g.fill();
+    // Vertical riveted steel I-beam structural columns
+    for (const px of [12, 342, 620, 924]) {
+      const colGrad = g.createLinearGradient(px, 0, px + 24, 0);
+      colGrad.addColorStop(0, '#141111');
+      colGrad.addColorStop(0.22, '#3a3331');
+      colGrad.addColorStop(0.55, '#201c1b');
+      colGrad.addColorStop(0.85, '#352e2c');
+      colGrad.addColorStop(1, '#120f0f');
+      g.fillStyle = colGrad;
+      g.fillRect(px, 56, 24, HORIZON_Y - 54);
+      // Bolted flange rivets
+      g.fillStyle = '#544a46';
+      for (let ry = 80; ry < HORIZON_Y - 12; ry += 40) {
+        g.beginPath();
+        g.arc(px + 5, ry, 1.5, 0, Math.PI * 2);
+        g.arc(px + 19, ry, 1.5, 0, Math.PI * 2);
+        g.fill();
+      }
     }
 
-    // Support vertical wooden wall posts
-    for (const px of [12, 344, 628, 922]) {
-      const postGrad = g.createLinearGradient(px, 0, px + 26, 0);
-      postGrad.addColorStop(0, '#1a110b');
-      postGrad.addColorStop(0.45, '#3b271b');
-      postGrad.addColorStop(1, '#18100a');
-      g.fillStyle = postGrad;
-      g.fillRect(px, 60, 26, HORIZON_Y - 56);
-    }
-
-    // 5. Wall Tool Rack (right side between bellows & vent)
-    drawToolRack(g, 650, 162);
-
-    // 6. Flagstone workshop floor with warm perspective
+    // 6. Dark industrial steel/concrete & worn flagstone floor
     const floorGrad = g.createLinearGradient(0, HORIZON_Y, 0, HEIGHT);
-    floorGrad.addColorStop(0, '#2a201b');
-    floorGrad.addColorStop(0.42, '#221a16');
-    floorGrad.addColorStop(1, '#140f0c');
+    floorGrad.addColorStop(0, '#1f1917');
+    floorGrad.addColorStop(0.42, '#171312');
+    floorGrad.addColorStop(1, '#0d0a09');
     g.fillStyle = floorGrad;
     g.fillRect(0, HORIZON_Y, WIDTH, HEIGHT - HORIZON_Y);
 
-    // Perspective stone flagstones
     const floorRows = 6;
     let fy = HORIZON_Y;
     for (let r = 0; r < floorRows; r++) {
       const rowHeight = 22 + r * 7.2;
       let fx = -20 + (r % 2) * 32;
       while (fx < WIDTH + 40) {
-        const fw = 68 + r * 14 + Math.floor(rand() * 34);
-        const shade = Math.floor(rand() * 14) - 7;
-        const fr = clamp(46 + shade - r * 3, 20, 62);
-        const fg = clamp(36 + shade - r * 2.5, 16, 52);
-        const fb = clamp(32 + shade - r * 2, 14, 46);
+        const fw = 70 + r * 14 + Math.floor(rand() * 34);
+        const shade = Math.floor(rand() * 12) - 6;
+        const fr = clamp(32 + shade - r * 2.2, 14, 46);
+        const fg = clamp(27 + shade - r * 2.0, 12, 39);
+        const fb = clamp(26 + shade - r * 1.8, 12, 37);
         g.fillStyle = `rgb(${fr}, ${fg}, ${fb})`;
-        roundRectPath(g, fx + 2, fy + 2, fw - 4, rowHeight - 3, 4);
+        roundRectPath(g, fx + 2, fy + 2, fw - 4, rowHeight - 3, 3);
         g.fill();
 
-        g.fillStyle = 'rgba(255, 206, 160, 0.04)';
-        g.fillRect(fx + 5, fy + 3, fw - 10, 2);
-        g.fillStyle = 'rgba(0, 0, 0, 0.34)';
+        g.fillStyle = 'rgba(255, 190, 140, 0.032)';
+        g.fillRect(fx + 5, fy + 3, fw - 10, 1.5);
+        g.fillStyle = 'rgba(0, 0, 0, 0.42)';
         g.fillRect(fx + 4, fy + rowHeight - 4, fw - 8, 2);
         fx += fw;
       }
       fy += rowHeight;
     }
 
-    // Subtle ash scatter patch in front of hearth
-    const ashGrad = g.createRadialGradient(210, 392, 12, 210, 398, 125);
-    ashGrad.addColorStop(0, 'rgba(90, 76, 68, 0.35)');
-    ashGrad.addColorStop(0.6, 'rgba(65, 52, 46, 0.16)');
+    // Subtle bolted steel expansion seam strips across floor
+    g.fillStyle = '#24201f';
+    g.fillRect(360, HORIZON_Y, 6, HEIGHT - HORIZON_Y);
+    g.fillRect(664, HORIZON_Y, 6, HEIGHT - HORIZON_Y);
+    g.fillStyle = '#473e3a';
+    for (let sy = HORIZON_Y + 20; sy < HEIGHT; sy += 34) {
+      g.beginPath();
+      g.arc(363, sy, 1.3, 0, Math.PI * 2);
+      g.arc(667, sy, 1.3, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Ash scatter patch near furnace grate
+    const ashGrad = g.createRadialGradient(210, 396, 12, 210, 400, 130);
+    ashGrad.addColorStop(0, 'rgba(64, 52, 46, 0.36)');
+    ashGrad.addColorStop(0.65, 'rgba(42, 34, 30, 0.16)');
     ashGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     g.fillStyle = ashGrad;
     g.beginPath();
-    g.ellipse(210, 394, 128, 36, 0, 0, Math.PI * 2);
+    g.ellipse(210, 400, 134, 38, 0, 0, Math.PI * 2);
     g.fill();
 
     // Baseboard shadow seam along wall/floor horizon
-    const seamGrad = g.createLinearGradient(0, HORIZON_Y - 12, 0, HORIZON_Y + 20);
+    const seamGrad = g.createLinearGradient(0, HORIZON_Y - 12, 0, HORIZON_Y + 22);
     seamGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    seamGrad.addColorStop(0.55, 'rgba(0,0,0,0.48)');
+    seamGrad.addColorStop(0.55, 'rgba(0,0,0,0.58)');
     seamGrad.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = seamGrad;
-    g.fillRect(0, HORIZON_Y - 12, WIDTH, 32);
+    g.fillRect(0, HORIZON_Y - 12, WIDTH, 34);
 
-    // 7. Heavy Stone Forge Hearth & Chimney Hood (Left-Center)
+    // 7. Industrial Pipe Network, Exhaust Flues & Valves (behind furnace/kiln/catwalk)
+    drawIndustrialPipes(g);
+
+    // 8. Heavy Metal Platforms, Catwalk Grating, Railings, Ladder & Floor Grate
+    drawMetalPlatforms(g);
+
+    // 9. Compact Wall Tool Rack (tucked neatly above bellows on mid-wall)
+    drawToolRack(g, 396, 198);
+
+    // 10. Riveted Cast-Iron & Firebrick Industrial Furnace (Left-Center)
     drawForgeStructure(g);
 
-    // 8. Bellows timber support frame behind moving leather body
+    // 11. Steel A-frame support behind giant leather bellows
     drawBellowsFrameBack(g);
 
-    // 9. Wooden Quenching Trough (mid-right against wall)
-    drawQuenchingTrough(g, 718, 336);
+    // 12. Glowing Domed Annealing Kiln (Right-Center-Back)
+    drawKilnStructure(g);
 
-    // 10. Stacked Iron Ingots & Charcoal Box (far left edge near hearth)
-    drawCharcoalCrate(g, 24, 344);
+    // 13. Gunmetal Pyrometer Machine Cabinet (Right wall on metal plinth)
+    drawPyrometerCabinetStatic(g);
+
+    // 14. Left Industrial Quench Tank & Charcoal Bin (outside walk zone minX:118)
+    drawQuenchingTrough(g, 16, 336);
+    drawCharcoalCrate(g, 18, 394);
+  }
+
+  function drawIndustrialPipes(g) {
+    // 1. Horizontal twin pressure pipes beneath upper catwalk
+    const drawHorizontalPipe = (y, thickness, topColor, midColor, botColor, flanges) => {
+      const grad = g.createLinearGradient(0, y, 0, y + thickness);
+      grad.addColorStop(0, topColor);
+      grad.addColorStop(0.35, midColor);
+      grad.addColorStop(1, botColor);
+      g.fillStyle = grad;
+      g.fillRect(320, y, 608, thickness);
+      g.fillStyle = 'rgba(255, 196, 136, 0.08)';
+      g.fillRect(320, y + 1.5, 608, 1.5);
+      for (const fx of flanges) {
+        g.fillStyle = '#2c2725';
+        g.fillRect(fx - 4, y - 3, 8, thickness + 6);
+        g.fillStyle = '#5c504a';
+        g.fillRect(fx - 2, y - 2, 2, thickness + 4);
+      }
+    };
+
+    // Thick oxidized iron steam/air main pipe
+    drawHorizontalPipe(188, 13, '#4c4440', '#2b2625', '#151212', [370, 494, 616, 756, 876]);
+    // Smaller brushed copper/brass pressure return pipe
+    drawHorizontalPipe(207, 7, '#a8743d', '#6d4522', '#2f1b0d', [420, 560, 690, 822]);
+
+    // 2. Curved heavy overhead exhaust flue duct joining Furnace & Kiln to ceiling
+    g.fillStyle = '#262221';
+    g.fillRect(284, 62, 540, 26);
+    const ductGrad = g.createLinearGradient(0, 62, 0, 88);
+    ductGrad.addColorStop(0, '#443c39');
+    ductGrad.addColorStop(0.45, '#252020');
+    ductGrad.addColorStop(1, '#131010');
+    g.fillStyle = ductGrad;
+    g.fillRect(284, 62, 540, 26);
+    // Duct bolted collar bands
+    for (const dx of [340, 470, 600, 742]) {
+      g.fillStyle = '#1b1716';
+      g.fillRect(dx, 59, 9, 32);
+      g.fillStyle = '#5e524b';
+      g.fillRect(dx + 2, 61, 2, 28);
+    }
+
+    // 3. Vertical iron flue stack rising from Domed Kiln dome into exhaust duct
+    const kFlueX = KILN.x + KILN.w * 0.5 - 16;
+    const kfGrad = g.createLinearGradient(kFlueX, 0, kFlueX + 32, 0);
+    kfGrad.addColorStop(0, '#181414');
+    kfGrad.addColorStop(0.35, '#463d39');
+    kfGrad.addColorStop(0.7, '#272221');
+    kfGrad.addColorStop(1, '#120f0f');
+    g.fillStyle = kfGrad;
+    g.fillRect(kFlueX, 82, 32, KILN.y - 72);
+    // Kiln flue collar rings
+    g.fillStyle = '#1f1a19';
+    g.fillRect(kFlueX - 4, 118, 40, 7);
+    g.fillRect(kFlueX - 4, 198, 40, 7);
+
+    // 4. Vertical iron drop pipe feeding compressed air beside bellows & wall
+    const dpGrad = g.createLinearGradient(352, 0, 364, 0);
+    dpGrad.addColorStop(0, '#1b1716');
+    dpGrad.addColorStop(0.4, '#4d443f');
+    dpGrad.addColorStop(1, '#191514');
+    g.fillStyle = dpGrad;
+    g.fillRect(352, 188, 12, 106);
+
+    // 5. Copper thermocouple conduit running from Kiln & Furnace across wall into Pyrometer Machine
+    g.strokeStyle = '#996534';
+    g.lineWidth = 4;
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(312, 240);
+    g.lineTo(312, 219);
+    g.lineTo(848, 219);
+    g.lineTo(848, 244);
+    g.stroke();
+    g.strokeStyle = '#e0a968';
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(312, 218);
+    g.lineTo(848, 218);
+    g.stroke();
+
+    // 6. Cast-iron red/brass pressure valve handwheels
+    const drawValveWheel = (vx, vy, r, color) => {
+      // Stem
+      g.fillStyle = '#2d2624';
+      g.fillRect(vx - 3, vy - r - 2, 6, 10);
+      // Outer ring
+      g.strokeStyle = color;
+      g.lineWidth = 4;
+      g.beginPath();
+      g.arc(vx, vy, r, 0, Math.PI * 2);
+      g.stroke();
+      // Spokes
+      g.lineWidth = 2;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2 + 0.4;
+        g.beginPath();
+        g.moveTo(vx + Math.cos(a) * r, vy + Math.sin(a) * r);
+        g.lineTo(vx - Math.cos(a) * r, vy - Math.sin(a) * r);
+        g.stroke();
+      }
+      // Hub nut
+      g.fillStyle = '#d3a556';
+      g.beginPath();
+      g.arc(vx, vy, 3, 0, Math.PI * 2);
+      g.fill();
+    };
+    drawValveWheel(358, 194, 11, '#8c3123');
+    drawValveWheel(690, 210, 9, '#b87c32');
+    drawValveWheel(822, 194, 10, '#8c3123');
+
+    // 7. Pipe wall mounting clamp brackets
+    g.fillStyle = '#231e1d';
+    for (const bx of [456, 594, 728, 868]) {
+      g.fillRect(bx, 184, 6, 36);
+    }
+  }
+
+  function drawMetalPlatforms(g) {
+    // 1. Upper Steel Catwalk Platform spanning across back wall (behind bellows & kiln flue)
+    const platX = 334;
+    const platY = 162;
+    const platW = 594;
+    const platH = 18;
+
+    // Angled steel truss support brackets beneath catwalk
+    g.strokeStyle = '#2c2625';
+    g.lineWidth = 6;
+    for (const bx of [372, 628, 892]) {
+      g.beginPath();
+      g.moveTo(bx, platY + platH);
+      g.lineTo(bx - 18, platY + platH + 26);
+      g.stroke();
+    }
+
+    // Steel I-beam deck edge
+    const deckGrad = g.createLinearGradient(0, platY, 0, platY + platH);
+    deckGrad.addColorStop(0, '#4a423e');
+    deckGrad.addColorStop(0.28, '#2b2524');
+    deckGrad.addColorStop(0.8, '#1a1615');
+    deckGrad.addColorStop(1, '#3b322e');
+    g.fillStyle = deckGrad;
+    g.fillRect(platX, platY, platW, platH);
+
+    // Perforated diamond-grate slots along deck face
+    g.fillStyle = '#110e0d';
+    for (let gx = platX + 8; gx < platX + platW - 10; gx += 14) {
+      g.fillRect(gx, platY + 5, 8, 7);
+    }
+    // Warm ember highlight sheen along bottom edge of steel catwalk
+    g.fillStyle = 'rgba(255, 134, 48, 0.2)';
+    g.fillRect(platX, platY + platH - 2, platW, 2);
+
+    // Deck flange rivets
+    g.fillStyle = '#6c5f57';
+    for (let rx = platX + 14; rx < platX + platW - 8; rx += 32) {
+      g.beginPath();
+      g.arc(rx, platY + 3, 1.3, 0, Math.PI * 2);
+      g.arc(rx, platY + 15, 1.3, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Catwalk steel safety railings & balusters
+    const railTopY = platY - 34;
+    const railMidY = platY - 17;
+    g.strokeStyle = '#3d3633';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(platX + 2, railTopY);
+    g.lineTo(platX + platW - 2, railTopY);
+    g.moveTo(platX + 2, railMidY);
+    g.lineTo(platX + platW - 2, railMidY);
+    g.stroke();
+
+    // Subtle top rail metallic highlight
+    g.strokeStyle = 'rgba(255, 210, 170, 0.14)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(platX + 2, railTopY - 1);
+    g.lineTo(platX + platW - 2, railTopY - 1);
+    g.stroke();
+
+    // Vertical railing stanchions
+    g.fillStyle = '#2d2726';
+    for (let sx = platX + 8; sx <= platX + platW - 6; sx += 58) {
+      g.fillRect(sx, railTopY - 1, 4, 36);
+    }
+
+    // 2. Industrial Steel Access Ladder descending from catwalk to floor (between bellows & kiln)
+    const ladX = 640;
+    const ladW = 28;
+    const ladTop = platY + 6;
+    const ladBot = HORIZON_Y + 4;
+    // Shadow behind ladder
+    g.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    g.fillRect(ladX + 4, ladTop, ladW, ladBot - ladTop);
+    // Steel side rails
+    g.fillStyle = '#3d3533';
+    g.fillRect(ladX, ladTop, 4.5, ladBot - ladTop);
+    g.fillRect(ladX + ladW, ladTop, 4.5, ladBot - ladTop);
+    // Rungs
+    for (let ry = ladTop + 14; ry < ladBot - 8; ry += 20) {
+      g.fillStyle = '#4e4440';
+      g.fillRect(ladX + 4, ry, ladW - 4, 3.5);
+      g.fillStyle = 'rgba(255, 160, 84, 0.16)';
+      g.fillRect(ladX + 4, ry + 2.5, ladW - 4, 1);
+    }
+
+    // 3. Raised Steel Platform Plinth under Pyrometer Machine Cabinet (right wall)
+    const plX = 816;
+    const plY = 348;
+    const plW = 108;
+    const plH = 18;
+    g.fillStyle = '#2a2423';
+    g.fillRect(plX, plY, plW, plH);
+    g.fillStyle = '#433a36';
+    g.fillRect(plX, plY, plW, 4);
+    g.fillStyle = '#141110';
+    for (let gx = plX + 8; gx < plX + plW - 8; gx += 12) {
+      g.fillRect(gx, plY + 7, 6, 7);
+    }
+    // Hazard-stripe amber/black edge corner trim
+    g.save();
+    g.beginPath();
+    g.rect(plX, plY + 14, plW, 4);
+    g.clip();
+    g.fillStyle = '#9e6022';
+    for (let hx = plX - 6; hx < plX + plW + 10; hx += 14) {
+      g.beginPath();
+      g.moveTo(hx, plY + 18);
+      g.lineTo(hx + 7, plY + 14);
+      g.lineTo(hx + 14, plY + 14);
+      g.lineTo(hx + 7, plY + 18);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+
+    // 4. Embedded Steel Floor Grate directly in front of the furnace hearth
+    const fgX = 128;
+    const fgY = 374;
+    const fgW = 166;
+    const fgH = 26;
+    g.fillStyle = '#120906';
+    roundRectPath(g, fgX, fgY, fgW, fgH, 3);
+    g.fill();
+    g.strokeStyle = '#38302d';
+    g.lineWidth = 3;
+    g.stroke();
+    // Iron grate bars
+    g.fillStyle = '#2a2423';
+    for (let bx = fgX + 12; bx < fgX + fgW - 6; bx += 12) {
+      g.fillRect(bx, fgY + 2, 4, fgH - 4);
+    }
+    g.fillRect(fgX + 2, fgY + 11, fgW - 4, 3);
+  }
+
+  function drawKilnStructure(g) {
+    const { x, y, w, h } = KILN;
+    const cx = x + w * 0.5;
+    const domeR = w * 0.5;
+
+    // Ground contact shadow
+    g.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    g.beginPath();
+    g.ellipse(cx, y + h + 4, w * 0.58, 13, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Heavy stone base plinth
+    g.fillStyle = '#2a2220';
+    roundRectPath(g, x - 6, y + h - 18, w + 12, 22, 3);
+    g.fill();
+
+    // Curved refractory-brick domed kiln body
+    const bodyGrad = g.createLinearGradient(x, y, x + w, y);
+    bodyGrad.addColorStop(0, '#291e1a');
+    bodyGrad.addColorStop(0.45, '#47332b');
+    bodyGrad.addColorStop(1, '#231815');
+    g.fillStyle = bodyGrad;
+    g.beginPath();
+    g.moveTo(x, y + h - 16);
+    g.lineTo(x, y + 36);
+    g.arc(cx, y + 36, domeR, Math.PI, 0, false);
+    g.lineTo(x + w, y + h - 16);
+    g.closePath();
+    g.fill();
+
+    // Subtle firebrick course seams
+    g.strokeStyle = 'rgba(0, 0, 0, 0.36)';
+    g.lineWidth = 1.6;
+    for (let by = y + 38; by < y + h - 20; by += 18) {
+      g.beginPath();
+      g.moveTo(x + 2, by);
+      g.lineTo(x + w - 2, by);
+      g.stroke();
+    }
+
+    // Iron tension strap bands with rivets
+    g.fillStyle = '#201c1b';
+    g.fillRect(x - 2, y + 34, w + 4, 8);
+    g.fillRect(x - 2, y + 76, w + 4, 8);
+    g.fillStyle = '#685950';
+    for (let rx = x + 10; rx < x + w - 6; rx += 22) {
+      g.beginPath();
+      g.arc(rx, y + 38, 1.6, 0, Math.PI * 2);
+      g.arc(rx, y + 80, 1.6, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Cast-iron arched kiln mouth door surround
+    g.fillStyle = '#1b1615';
+    g.beginPath();
+    g.moveTo(cx - 34, y + h - 16);
+    g.lineTo(cx - 34, y + 76);
+    g.arc(cx, y + 76, 34, Math.PI, 0, false);
+    g.lineTo(cx + 34, y + h - 16);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#473e3b';
+    g.lineWidth = 3;
+    g.stroke();
+
+    // Small brass kiln badge plate above mouth
+    g.fillStyle = '#8b622a';
+    roundRectPath(g, cx - 22, y + 14, 44, 12, 2);
+    g.fill();
+    g.fillStyle = '#24170c';
+    g.font = 'bold 7.5px "Trebuchet MS", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('KILN II', cx, y + 20.5);
+  }
+
+  function drawPyrometerCabinetStatic(g) {
+    const cx = 824;
+    const cy = 228;
+    const cw = 90;
+    const ch = 122;
+
+    // Ground shadow onto steel plinth
+    g.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    g.fillRect(cx + 4, cy + ch - 4, cw - 2, 7);
+
+    // Riveted gunmetal steel cabinet chassis
+    const cabGrad = g.createLinearGradient(cx, cy, cx + cw, cy);
+    cabGrad.addColorStop(0, '#3a3533');
+    cabGrad.addColorStop(0.18, '#282423');
+    cabGrad.addColorStop(0.86, '#1c1919');
+    cabGrad.addColorStop(1, '#312b29');
+    g.fillStyle = cabGrad;
+    roundRectPath(g, cx, cy, cw, ch, 5);
+    g.fill();
+    g.strokeStyle = '#534945';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // Recessed instrument panel plate
+    g.fillStyle = '#141111';
+    roundRectPath(g, cx + 8, cy + 12, cw - 16, ch - 24, 3);
+    g.fill();
+    g.strokeStyle = '#393230';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    // Corner chassis rivets
+    g.fillStyle = '#736459';
+    for (const [rx, ry] of [
+      [cx + 6, cy + 6],
+      [cx + cw - 6, cy + 6],
+      [cx + 6, cy + ch - 6],
+      [cx + cw - 6, cy + ch - 6],
+    ]) {
+      g.beginPath();
+      g.arc(rx, ry, 1.8, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Brass machine nameplate
+    g.fillStyle = '#b48238';
+    roundRectPath(g, cx + 16, cy + 16, cw - 32, 11, 2);
+    g.fill();
+    g.fillStyle = '#1c1208';
+    g.font = 'bold 6.5px "Trebuchet MS", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('PYRO-UNIT IV', cx + cw * 0.5, cy + 21.5);
+
+    // Lower toggle switches & brass dials
+    for (let i = 0; i < 3; i++) {
+      const sx = cx + 22 + i * 23;
+      const sy = cy + 92;
+      g.fillStyle = '#332d2b';
+      g.beginPath();
+      g.arc(sx, sy, 5.5, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#a07539';
+      g.lineWidth = 1.2;
+      g.stroke();
+      g.strokeStyle = '#d9b573';
+      g.beginPath();
+      g.moveTo(sx, sy);
+      g.lineTo(sx + (i === 1 ? -3 : 3), sy - 3);
+      g.stroke();
+    }
+
+    // Braided copper cable looping from cabinet bottom into steel deck
+    g.strokeStyle = '#8d5b2b';
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.moveTo(cx + 16, cy + ch);
+    g.quadraticCurveTo(cx - 10, cy + ch + 10, cx - 18, cy + ch - 2);
+    g.stroke();
   }
 
   function drawToolRack(g, x, y) {
@@ -619,18 +1077,42 @@
     g.closePath();
     g.fill();
 
-    // Iron chimney tension bands
-    g.fillStyle = '#211d1c';
-    g.fillRect(118, 66, 184, 9);
-    g.fillRect(102, 134, 216, 10);
+    // Iron chimney tension bands & riveted armor plates
+    g.fillStyle = '#1b1818';
+    g.fillRect(118, 66, 184, 11);
+    g.fillRect(102, 134, 216, 12);
+    // Steel vertical side flange strips on hood
+    g.fillStyle = '#2c2625';
+    g.beginPath();
+    g.moveTo(132, 0);
+    g.lineTo(142, 0);
+    g.lineTo(106, 178);
+    g.lineTo(96, 178);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(278, 0);
+    g.lineTo(288, 0);
+    g.lineTo(324, 178);
+    g.lineTo(314, 178);
+    g.closePath();
+    g.fill();
     // Rivets
-    g.fillStyle = '#62564e';
+    g.fillStyle = '#6e6056';
     for (const rx of [128, 170, 210, 250, 290]) {
       g.beginPath();
-      g.arc(rx, 70.5, 2, 0, Math.PI * 2);
-      g.arc(rx, 139, 2, 0, Math.PI * 2);
+      g.arc(rx, 71.5, 2.1, 0, Math.PI * 2);
+      g.arc(rx, 140, 2.1, 0, Math.PI * 2);
       g.fill();
     }
+
+    // Small steel bellows-pressure regulator box bolted to right furnace pier
+    g.fillStyle = '#24201f';
+    roundRectPath(g, 292, 224, 34, 42, 3);
+    g.fill();
+    g.strokeStyle = '#5a4e48';
+    g.lineWidth = 1.5;
+    g.stroke();
 
     // Hearth hood lintel slab
     g.fillStyle = '#4e4038';
@@ -726,59 +1208,60 @@
   }
 
   function drawBellowsFrameBack(g) {
-    // Timber A-frame supporting the bellows body
-    g.fillStyle = '#2d1e14';
-    // Left vertical leg
-    g.fillRect(390, 276, 14, 92);
-    // Right vertical leg
-    g.fillRect(542, 266, 14, 102);
-    // Cross brace
-    g.fillRect(384, 336, 178, 12);
+    // Riveted dark steel industrial A-frame supporting the giant leather bellows
+    g.fillStyle = '#24201f';
+    // Left steel stanchion
+    g.fillRect(388, 272, 16, 98);
+    // Right steel stanchion
+    g.fillRect(540, 262, 16, 108);
+    // Cross I-beam brace
+    g.fillRect(382, 336, 180, 12);
+    // Bolted gusset highlights
+    g.fillStyle = '#473e3a';
+    g.fillRect(388, 272, 3, 98);
+    g.fillRect(540, 262, 3, 108);
+    g.fillStyle = '#706055';
+    for (const rx of [396, 444, 498, 548]) {
+      g.beginPath();
+      g.arc(rx, 342, 1.8, 0, Math.PI * 2);
+      g.fill();
+    }
     // Ground shadows
-    g.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    g.fillStyle = 'rgba(0, 0, 0, 0.5)';
     g.beginPath();
-    g.ellipse(474, 370, 120, 12, 0, 0, Math.PI * 2);
+    g.ellipse(474, 370, 122, 12, 0, 0, Math.PI * 2);
     g.fill();
-    // Hanging rope bracket on ceiling beam
+    // Hanging rope pulley bracket on overhead steel catwalk
     g.fillStyle = '#3b332f';
-    g.fillRect(606, 62, 10, 14);
+    g.fillRect(606, 174, 10, 14);
   }
 
   function drawQuenchingTrough(g, x, y) {
-    // Ground shadow
-    g.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    // Compact steel-banded quenching barrel resized nicely for left flank
+    const w = 78;
+    const h = 42;
+    g.fillStyle = 'rgba(0, 0, 0, 0.48)';
     g.beginPath();
-    g.ellipse(x + 56, y + 48, 62, 12, 0, 0, Math.PI * 2);
+    g.ellipse(x + w * 0.5, y + h + 2, w * 0.54, 10, 0, 0, Math.PI * 2);
     g.fill();
 
-    // Barrel staves body
-    const woodGrad = g.createLinearGradient(x, y, x + 112, y);
-    woodGrad.addColorStop(0, '#2c1c12');
-    woodGrad.addColorStop(0.5, '#4b311f');
-    woodGrad.addColorStop(1, '#27180f');
+    const woodGrad = g.createLinearGradient(x, y, x + w, y);
+    woodGrad.addColorStop(0, '#1f1816');
+    woodGrad.addColorStop(0.5, '#3b2b23');
+    woodGrad.addColorStop(1, '#1b1412');
     g.fillStyle = woodGrad;
-    roundRectPath(g, x, y, 112, 48, 6);
+    roundRectPath(g, x, y, w, h, 5);
     g.fill();
-
-    // Vertical stave seams
-    g.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-    g.lineWidth = 2;
-    for (let sx = x + 18; sx < x + 104; sx += 18) {
-      g.beginPath();
-      g.moveTo(sx, y + 4);
-      g.lineTo(sx, y + 46);
-      g.stroke();
-    }
 
     // Iron hoops
-    g.fillStyle = '#262322';
-    g.fillRect(x - 2, y + 12, 116, 6);
-    g.fillRect(x - 2, y + 34, 116, 6);
+    g.fillStyle = '#222020';
+    g.fillRect(x - 2, y + 11, w + 4, 5);
+    g.fillRect(x - 2, y + 29, w + 4, 5);
 
     // Top rim oval
-    g.fillStyle = '#3a2517';
+    g.fillStyle = '#2e221d';
     g.beginPath();
-    g.ellipse(x + 56, y + 4, 56, 12, 0, 0, Math.PI * 2);
+    g.ellipse(x + w * 0.5, y + 3, w * 0.5, 10, 0, 0, Math.PI * 2);
     g.fill();
   }
 
@@ -1378,20 +1861,24 @@
 
     drawForgeAmbientGlow(ctx, glowPower, heatNorm);
 
-    // 3. Water shimmer inside quenching trough
-    drawQuenchWater(ctx, 718, 336, glowPower);
+    // 3. Water shimmer inside left industrial quenching tank
+    drawQuenchWater(ctx, 16, 336, glowPower);
 
     // 4. Firebox coals, flames, smoke wisps & rising embers
     drawFireboxContents(ctx, heatNorm, glowPower);
 
-    // 5. Giant leather bellows (animated compression + rope lever + tuyere air blast)
+    // 5. Glowing annealing kiln interior, bars & live pyrometer machines
+    drawKilnGlow(ctx, heatNorm, glowPower);
+    drawPyrometerMachinesLive(ctx, heatNorm, glowPower);
+
+    // 6. Giant leather bellows (animated compression + rope lever + tuyere air blast)
     drawAnimatedBellows(ctx, state.bellows.compression, glowPower);
 
-    // 6. Air stream blast particles
+    // 7. Air stream blast particles
     drawAirStream(ctx);
 
-    // 7. Hanging oil lantern (gently swinging from beam)
-    drawHangingLantern(ctx, 700, 64);
+    // 8. Hanging iron lantern (gently swinging beneath upper steel catwalk)
+    drawHangingLantern(ctx, 514, 178);
 
     // 8. Footstep dust puffs
     drawFloorDust(ctx);
@@ -1469,38 +1956,257 @@
       14,
       HEARTH.centerX + 20,
       412,
-      250
+      270
     );
-    floorPool.addColorStop(0, `rgba(255, 138, 46, ${0.32 * glowPower})`);
-    floorPool.addColorStop(0.55, `rgba(220, 74, 18, ${0.12 * glowPower})`);
+    floorPool.addColorStop(0, `rgba(255, 138, 46, ${0.38 * glowPower})`);
+    floorPool.addColorStop(0.55, `rgba(220, 74, 18, ${0.15 * glowPower})`);
     floorPool.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = floorPool;
     g.beginPath();
-    g.ellipse(HEARTH.centerX + 20, 412, 260, 76, 0, 0, Math.PI * 2);
+    g.ellipse(HEARTH.centerX + 20, 412, 272, 82, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Warm ember glow seeping up through embedded steel floor grate
+    const grateGlow = g.createRadialGradient(211, 387, 6, 211, 387, 94);
+    grateGlow.addColorStop(0, `rgba(255, 118, 28, ${0.28 * glowPower})`);
+    grateGlow.addColorStop(0.6, `rgba(220, 64, 14, ${0.12 * glowPower})`);
+    grateGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grateGlow;
+    g.fillRect(126, 372, 170, 32);
+
+    // Secondary orange & ember wash radiating from the Glowing Annealing Kiln
+    const kilnGlow = g.createRadialGradient(
+      KILN.mouthX,
+      KILN.mouthY,
+      12,
+      KILN.mouthX - 10,
+      KILN.mouthY + 18,
+      250
+    );
+    kilnGlow.addColorStop(0, `rgba(255, 152, 48, ${0.34 * glowPower})`);
+    kilnGlow.addColorStop(0.42, `rgba(240, 88, 22, ${0.17 * glowPower})`);
+    kilnGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = kilnGlow;
+    g.fillRect(460, 120, 500, 420);
+
+    // Floor bounce reflection spilling forward out of kiln mouth
+    const kilnFloor = g.createRadialGradient(KILN.mouthX, 374, 8, KILN.mouthX, 392, 138);
+    kilnFloor.addColorStop(0, `rgba(255, 136, 40, ${0.32 * glowPower})`);
+    kilnFloor.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = kilnFloor;
+    g.beginPath();
+    g.ellipse(KILN.mouthX, 390, 142, 44, 0, 0, Math.PI * 2);
     g.fill();
 
     g.restore();
   }
 
   function drawQuenchWater(g, x, y, glowPower) {
-    const cx = x + 56;
-    const cy = y + 4;
-    const waterGrad = g.createRadialGradient(cx - 10, cy, 4, cx, cy, 50);
+    const cx = x + 39;
+    const cy = y + 3;
+    const waterGrad = g.createRadialGradient(cx - 8, cy, 3, cx, cy, 34);
     waterGrad.addColorStop(0, '#2c485c');
     waterGrad.addColorStop(0.7, '#162733');
     waterGrad.addColorStop(1, '#0c151c');
     g.fillStyle = waterGrad;
     g.beginPath();
-    g.ellipse(cx, cy, 48, 8.5, 0, 0, Math.PI * 2);
+    g.ellipse(cx, cy, 32, 6.8, 0, 0, Math.PI * 2);
     g.fill();
 
     // Subtle warm forge reflection ripple
-    const rippleOffset = Math.sin(state.time * 2.5) * 4;
-    g.strokeStyle = `rgba(255, 156, 74, ${0.18 + glowPower * 0.25})`;
-    g.lineWidth = 1.4;
+    const rippleOffset = Math.sin(state.time * 2.5) * 3;
+    g.strokeStyle = `rgba(255, 156, 74, ${0.22 + glowPower * 0.28})`;
+    g.lineWidth = 1.3;
     g.beginPath();
-    g.ellipse(cx - 12 + rippleOffset * 0.3, cy, 18 + rippleOffset * 0.4, 3.2, 0, 0, Math.PI * 2);
+    g.ellipse(cx - 6 + rippleOffset * 0.25, cy, 12 + rippleOffset * 0.35, 2.4, 0, 0, Math.PI * 2);
     g.stroke();
+  }
+
+  function drawKilnGlow(g, heatNorm, glowPower) {
+    const { x, y, w, h } = KILN;
+    const cx = x + w * 0.5;
+    const mouthBottom = y + h - 18;
+    const pulse = 0.86 + Math.sin(state.time * 7.2) * 0.08 + Math.sin(state.time * 15.1) * 0.06;
+    const intensity = clamp((0.35 + heatNorm * 0.65) * pulse, 0.22, 1);
+
+    // Incandescent arched kiln interior chamber
+    g.save();
+    g.beginPath();
+    g.moveTo(cx - 28, mouthBottom);
+    g.lineTo(cx - 28, y + 78);
+    g.arc(cx, y + 78, 28, Math.PI, 0, false);
+    g.lineTo(cx + 28, mouthBottom);
+    g.closePath();
+
+    const kilnGrad = g.createRadialGradient(cx, mouthBottom - 18, 4, cx, y + 84, 52);
+    kilnGrad.addColorStop(0, `rgba(255, 244, 180, ${0.95 * intensity})`);
+    kilnGrad.addColorStop(0.45, `rgba(255, 134, 30, ${0.9 * intensity})`);
+    kilnGrad.addColorStop(0.85, `rgba(176, 42, 10, ${0.85 * intensity})`);
+    kilnGrad.addColorStop(1, 'rgba(65, 16, 8, 0.92)');
+    g.fillStyle = kilnGrad;
+    g.fill();
+
+    // Subtle rising internal flame tongues inside kiln
+    for (let i = -1; i <= 1; i++) {
+      const fx = cx + i * 13;
+      const fh = (22 + heatNorm * 22) + Math.sin(state.time * (9 + i * 2) + i * 3) * 6;
+      g.fillStyle = `rgba(255, 214, 96, ${0.42 * intensity})`;
+      g.beginPath();
+      g.moveTo(fx - 7, mouthBottom);
+      g.quadraticCurveTo(fx + Math.sin(state.time * 11 + i) * 4, mouthBottom - fh * 0.6, fx, mouthBottom - fh);
+      g.quadraticCurveTo(fx + 6, mouthBottom - fh * 0.5, fx + 7, mouthBottom);
+      g.closePath();
+      g.fill();
+    }
+
+    // Cast-iron protective cross-bars silhouetted in front of the glowing kiln mouth
+    g.fillStyle = '#1b1514';
+    g.fillRect(cx - 12, y + 52, 4, mouthBottom - (y + 52));
+    g.fillRect(cx + 8, y + 52, 4, mouthBottom - (y + 52));
+    g.fillRect(cx - 30, y + 86, 60, 4.5);
+
+    // Hot orange rim light hugging kiln iron arch & side bands
+    g.strokeStyle = `rgba(255, 164, 72, ${0.22 + glowPower * 0.36})`;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(cx, y + 76, 33, Math.PI, 0, false);
+    g.stroke();
+
+    // Small glowing upper vent slit above kiln mouth
+    g.fillStyle = `rgba(255, 148, 42, ${0.5 + intensity * 0.45})`;
+    g.fillRect(cx - 14, y + 36, 28, 3);
+    g.restore();
+  }
+
+  function drawPyrometerMachinesLive(g, heatNorm, glowPower) {
+    // --- A. Main Floor-Deck Cabinet (PYRO-UNIT IV at x=824..914, y=228..350) ---
+    const cx = 824;
+    const cy = 228;
+    const cw = 90;
+
+    // 1. Twin analog brass dial gauges
+    const drawMiniDial = (dx, dy, r, norm, color) => {
+      g.fillStyle = '#120c0a';
+      g.beginPath();
+      g.arc(dx, dy, r, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#c49242';
+      g.lineWidth = 2;
+      g.stroke();
+
+      // Warm backlit dial face arc
+      g.strokeStyle = color;
+      g.lineWidth = 2.4;
+      g.beginPath();
+      g.arc(dx, dy, r - 4, Math.PI * 0.8, Math.PI * 2.2);
+      g.stroke();
+
+      // Live jittering needle
+      const jitter = Math.sin(state.time * 22 + dx) * 0.04 * (0.4 + norm);
+      const ang = Math.PI * 0.8 + clamp(norm, 0, 1) * (Math.PI * 1.4) + jitter;
+      g.strokeStyle = '#ffeed0';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(dx, dy);
+      g.lineTo(dx + Math.cos(ang) * (r - 4), dy + Math.sin(ang) * (r - 4));
+      g.stroke();
+      g.fillStyle = '#e0ae5c';
+      g.beginPath();
+      g.arc(dx, dy, 2, 0, Math.PI * 2);
+      g.fill();
+    };
+
+    const pressureNorm = clamp(0.18 + state.bellows.compression * 0.72 + state.bellows.airPulse * 0.25, 0, 1);
+    drawMiniDial(cx + 28, cy + 48, 13.5, heatNorm, heatNorm > 0.8 ? '#ff5233' : '#f2b84b');
+    drawMiniDial(cx + 62, cy + 48, 13.5, pressureNorm, '#d98c3f');
+
+    // 2. Glowing amber Nixie/tube temperature readout strip
+    const barX = cx + 16;
+    const barY = cy + 69;
+    const segs = 10;
+    const litSegs = Math.round(clamp(heatNorm, 0, 1) * segs);
+    for (let i = 0; i < segs; i++) {
+      const lit = i < litSegs;
+      g.fillStyle = lit
+        ? i >= 8
+          ? '#ff4e2a'
+          : i >= 5
+            ? '#ffb53d'
+            : '#e08232'
+        : '#221a18';
+      roundRectPath(g, barX + i * 6, barY, 4.5, 11, 1);
+      g.fill();
+    }
+
+    // 3. Status / alarm pilot lamps at bottom bezel
+    const isCritical = state.temperature > OVERHEAT_WARN;
+    const isCold = state.temperature < FREEZE_WARN;
+    const alarmPulse = Math.sin(state.time * 12) > 0;
+    const lamps = [
+      { x: cx + 22, on: !isCritical && !isCold, color: '#6fd87c', dim: '#1f3322' },
+      { x: cx + 45, on: state.inOptimalZone, color: '#ffd859', dim: '#382d16' },
+      { x: cx + 68, on: isCritical && alarmPulse, color: '#ff4830', dim: '#381915' },
+    ];
+    for (const lamp of lamps) {
+      g.fillStyle = lamp.on ? lamp.color : lamp.dim;
+      g.beginPath();
+      g.arc(lamp.x, cy + 111, 3.6, 0, Math.PI * 2);
+      g.fill();
+      if (lamp.on) {
+        g.save();
+        g.fillStyle = lamp.color;
+        g.globalAlpha = 0.28;
+        g.beginPath();
+        g.arc(lamp.x, cy + 111, 7.5, 0, Math.PI * 2);
+        g.fill();
+        g.restore();
+      }
+    }
+
+    // --- B. Bellows Pressure Regulator Gauge on Furnace Right Pier (x=292, y=224) ---
+    drawMiniDial(309, 241, 10.5, pressureNorm, '#f0a642');
+    g.fillStyle = state.bellows.airPulse > 0.2 ? '#ffcb52' : '#4a351d';
+    g.beginPath();
+    g.arc(309, 258, 2.5, 0, Math.PI * 2);
+    g.fill();
+
+    // --- C. Overhead Optical Pyrometer Sensor Arm mounted on Catwalk Rail ---
+    const armX = 392;
+    const armY = 132;
+    // Mounting post & brass sensor head aimed diagonally down into furnace firebox
+    g.fillStyle = '#332d2b';
+    g.fillRect(armX - 4, armY, 8, 30);
+    g.save();
+    g.translate(armX, armY + 2);
+    g.rotate(2.42);
+    g.fillStyle = '#6b4d27';
+    roundRectPath(g, -4, -6, 22, 12, 3);
+    g.fill();
+    g.fillStyle = '#d9ad5b';
+    g.fillRect(14, -5, 5, 10);
+    // Subtle glowing optical sensor lens aimed at coals
+    g.fillStyle = heatNorm > 0.72 ? '#ff6433' : '#ffd25c';
+    g.beginPath();
+    g.arc(19, 0, 3.2, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+
+    // Ultra-subtle warm amber optical sight cone scanning the furnace hearth
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const coneGrad = g.createLinearGradient(armX - 12, armY + 14, HEARTH.centerX + 20, HEARTH.fireY);
+    coneGrad.addColorStop(0, `rgba(255, 198, 96, ${0.12 + glowPower * 0.1})`);
+    coneGrad.addColorStop(1, 'rgba(255, 118, 28, 0)');
+    g.fillStyle = coneGrad;
+    g.beginPath();
+    g.moveTo(armX - 12, armY + 14);
+    g.lineTo(HEARTH.centerX - 12, HEARTH.fireY + 4);
+    g.lineTo(HEARTH.centerX + 54, HEARTH.fireY + 4);
+    g.closePath();
+    g.fill();
+    g.restore();
+
+    void cw;
   }
 
   function drawFireboxContents(g, heatNorm, glowPower) {
@@ -1713,11 +2419,11 @@
     const handleTipX = 626;
     const handleTipY = topBackY + lerp(-12, 26, compression);
 
-    // Overhead pivot rope from ceiling beam down to handle
+    // Overhead pivot rope from catwalk pulley bracket down to handle
     g.strokeStyle = '#b9935a';
     g.lineWidth = 3;
     g.beginPath();
-    g.moveTo(611, 74);
+    g.moveTo(611, 184);
     g.lineTo(handleTipX - 4, handleTipY - 4);
     g.stroke();
 
@@ -2448,8 +3154,8 @@
 
   function drawMenuOverlay(g) {
     g.save();
-    // Subtle dark scrim leaving the glowing forge & bellows clearly visible
-    g.fillStyle = 'rgba(10, 6, 4, 0.34)';
+    // Darker industrial scrim so title pops over pipes & catwalk while keeping kiln/furnace glowing
+    g.fillStyle = 'rgba(8, 5, 4, 0.44)';
     g.fillRect(0, 0, WIDTH, HEIGHT);
 
     // Title crest centered in upper-mid open room space
@@ -2460,10 +3166,10 @@
     g.textBaseline = 'middle';
 
     // Forged title glow shadow
-    g.shadowColor = 'rgba(255, 118, 28, 0.55)';
-    g.shadowBlur = 22;
+    g.shadowColor = 'rgba(255, 118, 28, 0.72)';
+    g.shadowBlur = 26;
     g.font = 'bold 52px Georgia, "Times New Roman", serif';
-    g.fillStyle = '#f8dfb0';
+    g.fillStyle = '#fce5b8';
     g.fillText('EMBER PYROMETER', cx, cy);
     g.shadowBlur = 0;
 
