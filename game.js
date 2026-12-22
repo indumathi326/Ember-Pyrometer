@@ -2057,7 +2057,7 @@
       }
     }
 
-    // 4. Phase 6: Kiln Fragile Core Temperature & Melting Protection
+    // 4. Phase 6 & 7: Kiln Fragile Core Temperature & Melting Protection
     if (state.mode === MODE.PLAYING) {
       const furnaceHeatBias = Math.max(0, (state.temperature - OVERHEAT_WARN) * 0.14);
       if (k.matchStatus === 'matched') {
@@ -2096,9 +2096,9 @@
       }
 
       if (k.coreTemp >= KILN_TEMP.MELT) {
-        triggerGameOver('FRAGILE CORE MELTED!');
+        triggerCoreOverheatEnd('FRAGILE CORE OVERHEATED!');
       } else if (k.coreIntegrity <= 0) {
-        triggerGameOver('CORE FRACTURED!');
+        triggerCoreOverheatEnd('CORE OVERHEATED · SHATTERED!');
       }
     }
 
@@ -2267,6 +2267,27 @@
     p.nearBellows = distToBellows <= BELLOWS.interactRadius;
   }
 
+  function triggerCoreOverheatEnd(reason) {
+    // Burst molten orange-white sparks outward from the kiln mouth on core failure
+    for (let i = 0; i < 28; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 60 + Math.random() * 145;
+      state.nodeSparks.push({
+        x: KILN.mouthX + (Math.random() - 0.5) * 20,
+        y: KILN.y + 102,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        r: 2.0 + Math.random() * 3.0,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.55,
+        color: i % 2 === 0 ? '#fff0c4' : '#ff5233',
+      });
+    }
+    state.kiln.zoneCompleteFlash = 1;
+    state.kiln.tempState = 'CRITICAL';
+    triggerGameOver(reason);
+  }
+
   function triggerGameOver(reason) {
     state.stability = 0;
     state.mode = MODE.GAMEOVER;
@@ -2363,6 +2384,24 @@
       if (sp.life >= sp.maxLife) {
         state.nodeSparks.splice(i, 1);
       }
+    }
+
+    // Emit subtle warning sparks from fragile core while DANGER or CRITICAL
+    if (
+      state.mode === MODE.PLAYING &&
+      (k.tempState === 'CRITICAL' || k.tempState === 'DANGER') &&
+      Math.random() < dt * (k.tempState === 'CRITICAL' ? 14 : 4.5)
+    ) {
+      state.nodeSparks.push({
+        x: KILN.mouthX + (Math.random() - 0.5) * 18,
+        y: KILN.y + 102 + (Math.random() - 0.5) * 12,
+        vx: (Math.random() - 0.5) * 58,
+        vy: -(32 + Math.random() * 68),
+        r: 1.4 + Math.random() * 2.0,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.35,
+        color: k.tempState === 'CRITICAL' ? '#ff644a' : '#ffbf59',
+      });
     }
 
     // Player footstep dust puffs
@@ -2643,7 +2682,29 @@
     g.arc(0, 0, coreR * 2.1, 0, Math.PI * 2);
     g.fill();
 
-    // Diamond fragile core crystal body
+    // Diamond fragile core crystal body with containment ring & fracture cracks
+    const integrityPct = clamp(state.kiln.coreIntegrity / 100, 0, 1);
+    const orbitRot = state.time * (coreIsCrit ? 3.8 : coreIsDanger ? 2.1 : 1.0);
+
+    // Rotating delicate brass containment halo ring around fragile core
+    g.save();
+    g.rotate(orbitRot);
+    g.strokeStyle = coreIsCrit
+      ? 'rgba(255, 118, 92, 0.92)'
+      : coreIsDanger
+        ? 'rgba(255, 198, 96, 0.78)'
+        : 'rgba(182, 255, 214, 0.62)';
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.ellipse(0, 0, coreR * 1.42, coreR * 0.52, 0, 0, Math.PI * 2);
+    g.stroke();
+    // Tiny orbiting containment bead
+    g.fillStyle = coreIsCrit ? '#fff2d8' : '#ffe49e';
+    g.beginPath();
+    g.arc(coreR * 1.42, 0, 2.0, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+
     g.fillStyle = coreIsCrit
       ? '#fff2e8'
       : coreIsDanger
@@ -2658,8 +2719,40 @@
     g.lineTo(-coreR * 0.78, 0);
     g.closePath();
     g.fill();
+
+    // Inner bright crystal facet reflection
+    g.fillStyle = 'rgba(255, 255, 255, 0.58)';
+    g.beginPath();
+    g.moveTo(0, -coreR * 0.78);
+    g.lineTo(coreR * 0.34, -coreR * 0.08);
+    g.lineTo(0, coreR * 0.14);
+    g.lineTo(-coreR * 0.28, -coreR * 0.1);
+    g.closePath();
+    g.fill();
+
+    // Dynamic thermal fracture lines appear when core stability drops below 78%
+    if (integrityPct < 0.78) {
+      g.strokeStyle = coreIsCrit ? '#ff2b1c' : '#ff7b3b';
+      g.lineWidth = integrityPct < 0.38 ? 1.8 : 1.2;
+      g.beginPath();
+      g.moveTo(-coreR * 0.22, -coreR * 0.42);
+      g.lineTo(coreR * 0.08, -coreR * 0.04);
+      g.lineTo(-coreR * 0.18, coreR * 0.36);
+      if (integrityPct < 0.48) {
+        g.moveTo(coreR * 0.08, -coreR * 0.04);
+        g.lineTo(coreR * 0.42, coreR * 0.22);
+      }
+      g.stroke();
+    }
+
     g.strokeStyle = coreIsCrit ? '#ff3824' : coreIsDanger ? '#ff8b2e' : '#3de88c';
     g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(0, -coreR);
+    g.lineTo(coreR * 0.78, 0);
+    g.lineTo(0, coreR);
+    g.lineTo(-coreR * 0.78, 0);
+    g.closePath();
     g.stroke();
     g.restore();
 
@@ -4411,7 +4504,7 @@
     // Furnace stability bar
     g.font = 'bold 9px "Trebuchet MS", sans-serif';
     g.fillStyle = '#a89275';
-    g.fillText('STABILITY', 788, 94);
+    g.fillText('FORGE', 788, 94);
 
     const barX = 842;
     const barY = 95;
@@ -4427,6 +4520,90 @@
       roundRectPath(g, barX, barY, barW * pct, barH, 4);
       g.fill();
     }
+
+    // Phase 7: Dedicated Fragile Core Temperature & Stability HUD panel below Score plaque
+    const k = state.kiln;
+    const hudX = 774;
+    const hudY = 120;
+    const hudW = 168;
+    const hudH = 56;
+    const isCrit = k.tempState === 'CRITICAL';
+    const isDanger = k.tempState === 'DANGER';
+    const borderCol = isCrit
+      ? '#ff4d38'
+      : isDanger
+        ? '#ff9838'
+        : k.tempState === 'SAFE'
+          ? 'rgba(98, 240, 160, 0.72)'
+          : 'rgba(110, 196, 255, 0.72)';
+
+    g.fillStyle = 'rgba(16, 11, 9, 0.9)';
+    roundRectPath(g, hudX, hudY, hudW, hudH, 8);
+    g.fill();
+    g.strokeStyle = borderCol;
+    g.lineWidth = isCrit ? 2.2 : 1.5;
+    g.stroke();
+
+    // Header: FRAGILE CORE + live temp status
+    g.font = 'bold 9px "Trebuchet MS", sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'top';
+    g.fillStyle = '#c8af86';
+    g.fillText('FRAGILE CORE', hudX + 11, hudY + 8);
+
+    g.textAlign = 'right';
+    g.fillStyle = isCrit
+      ? '#ff6b54'
+      : isDanger
+        ? '#ffae4a'
+        : k.tempState === 'SAFE'
+          ? '#6bf0a6'
+          : '#7acbff';
+    g.fillText(`${Math.round(k.coreTemp)}°C · ${k.tempState}`, hudX + hudW - 11, hudY + 8);
+
+    // Core Temperature bar (with faint safe zone marker)
+    const cBarX = hudX + 11;
+    const cBarW = hudW - 22;
+    const tBarY = hudY + 24;
+    g.fillStyle = 'rgba(0, 0, 0, 0.62)';
+    roundRectPath(g, cBarX, tBarY, cBarW, 9, 4);
+    g.fill();
+    const safeStart = (KILN_TEMP.SAFE_LOW - KILN_TEMP.MIN) / (KILN_TEMP.MELT - KILN_TEMP.MIN);
+    const safeEnd = (KILN_TEMP.SAFE_HIGH - KILN_TEMP.MIN) / (KILN_TEMP.MELT - KILN_TEMP.MIN);
+    g.fillStyle = 'rgba(61, 232, 140, 0.25)';
+    g.fillRect(cBarX + cBarW * safeStart, tBarY + 1, cBarW * (safeEnd - safeStart), 7);
+    const tempPct = clamp((k.coreTemp - KILN_TEMP.MIN) / (KILN_TEMP.MELT - KILN_TEMP.MIN), 0, 1);
+    g.fillStyle = isCrit ? '#ff3d2e' : isDanger ? '#ff942e' : k.tempState === 'SAFE' ? '#4ef09c' : '#6ec4ff';
+    if (tempPct > 0.01) {
+      roundRectPath(g, cBarX, tBarY, cBarW * tempPct, 9, 4);
+      g.fill();
+    }
+
+    // Core Stability bar + exact percentage
+    const stabY = hudY + 39;
+    g.font = 'bold 8px "Trebuchet MS", sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#a89275';
+    g.fillText('STAB', cBarX, stabY + 4.5);
+
+    const sBarX = cBarX + 28;
+    const sBarW = cBarW - 56;
+    g.fillStyle = 'rgba(0, 0, 0, 0.62)';
+    roundRectPath(g, sBarX, stabY, sBarW, 8, 4);
+    g.fill();
+    const coreStabPct = clamp(k.coreIntegrity / 100, 0, 1);
+    g.fillStyle =
+      coreStabPct > 0.6 ? '#54e89c' : coreStabPct > 0.3 ? '#f0a63b' : '#ff4636';
+    if (coreStabPct > 0.01) {
+      roundRectPath(g, sBarX, stabY, sBarW * coreStabPct, 8, 4);
+      g.fill();
+    }
+
+    g.font = 'bold 8.5px "Consolas", monospace';
+    g.textAlign = 'right';
+    g.fillStyle = '#f8e6c6';
+    g.fillText(`${Math.round(k.coreIntegrity)}%`, hudX + hudW - 11, stabY + 4.5);
 
     g.restore();
   }
@@ -4532,8 +4709,8 @@
     g.textAlign = 'center';
     g.textBaseline = 'middle';
 
-    g.font = 'bold 28px Georgia, serif';
-    g.fillStyle = '#ff8b54';
+    g.font = 'bold 26px Georgia, serif';
+    g.fillStyle = state.failReason.includes('OVERHEATED') ? '#ff6242' : '#ff8b54';
     g.fillText(state.failReason || 'SHIFT ENDED', WIDTH / 2, HEIGHT / 2 - 58);
 
     g.font = 'bold 16px "Consolas", monospace';
@@ -4544,10 +4721,10 @@
       HEIGHT / 2 - 14
     );
 
-    g.font = '13px "Trebuchet MS", sans-serif';
+    g.font = '12.5px "Trebuchet MS", sans-serif';
     g.fillStyle = '#c4ab84';
     g.fillText(
-      `Time ${state.elapsed.toFixed(1)}s  ·  Zones ${state.kiln.zonesCompleted}  ·  Peak Core ${Math.round(state.kiln.peakCoreTemp)}°C`,
+      `Core ${Math.round(state.kiln.coreTemp)}°C  ·  Stab ${Math.round(state.kiln.coreIntegrity)}%  ·  Zones ${state.kiln.zonesCompleted}  ·  ${state.elapsed.toFixed(1)}s`,
       WIDTH / 2,
       HEIGHT / 2 + 16
     );
