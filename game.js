@@ -284,6 +284,32 @@
       setTimeout(() => this.playChime(783.99, 0.18, 0.075), 90);
       setTimeout(() => this.playChime(1046.5, 0.34, 0.085), 185);
     },
+    playGravityShift(step = 0) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const base = 140 + (step % 4) * 28;
+        osc.frequency.setValueAtTime(base, now);
+        osc.frequency.exponentialRampToValueAtTime(base * 2.1, now + 0.22);
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 680;
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.085, now + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.34);
+        this.playChime(330 + (step % 4) * 55, 0.24, 0.06);
+      } catch {
+        // Ignore playback errors
+      }
+    },
   };
 
   // Input tracking
@@ -488,16 +514,92 @@
     regulationRateScale: 1.25, // smooth, encouraging first-zone progress
   };
 
+  // Phase 12: 90° clockwise gravity orientations (screen coords: +x right, +y down)
+  // Rotating (x, y) by +90° clockwise yields (-y, x)
+  const ACTIONS_PER_GRAVITY_SHIFT = 5;
+  const GRAVITY_DIRS = [
+    { step: 0, angleDeg: 0, label: 'DOWN', arrow: '↓', gx: 0, gy: 1 },
+    { step: 1, angleDeg: 90, label: 'LEFT', arrow: '←', gx: -1, gy: 0 },
+    { step: 2, angleDeg: 180, label: 'UP', arrow: '↑', gx: 0, gy: -1 },
+    { step: 3, angleDeg: 270, label: 'RIGHT', arrow: '→', gx: 1, gy: 0 },
+  ];
+
   function createPhysicsState(level = 1) {
     const isLevel1 = level === 1;
     const draftStrength = isLevel1 ? 0 : Math.min(28, 12 + (level - 2) * 6);
     return {
       gravityScale: isLevel1 ? LEVEL_1_CONFIG.gravityScale : 1.0,
-      gravityLabel: 'NORMAL (1.0×)',
+      gravityStep: 0, // 0=DOWN(0°), 1=LEFT(90°), 2=UP(180°), 3=RIGHT(270°)
+      gravityAngleDeg: 0,
+      visualGravityAngle: 0, // smoothly interpolated angle (radians)
+      gx: 0,
+      gy: 1,
+      gravityLabel: 'DOWN (0°)',
+      gravityArrow: '↓',
+      actionCount: 0, // actions since last rotation (0..4)
+      totalActions: 0,
+      rotationCount: 0,
+      rotateFlash: 0,
+      rotateBannerText: '',
       charcoalDrafts: !isLevel1,
       draftWindX: draftStrength,
       draftLabel: isLevel1 ? 'OFF' : 'LIGHT',
     };
+  }
+
+  function rotateVectorCW90(vx, vy, steps) {
+    const s = ((steps % 4) + 4) % 4;
+    if (s === 0) return { x: vx, y: vy };
+    if (s === 1) return { x: -vy, y: vx };
+    if (s === 2) return { x: -vx, y: -vy };
+    return { x: vy, y: -vx };
+  }
+
+  function rotateGravityClockwise() {
+    const ph = state.physics;
+    const nextStep = (ph.gravityStep + 1) % 4;
+    const dir = GRAVITY_DIRS[nextStep];
+    ph.gravityStep = nextStep;
+    ph.gravityAngleDeg = dir.angleDeg;
+    ph.gx = dir.gx;
+    ph.gy = dir.gy;
+    ph.gravityLabel = `${dir.label} (${dir.angleDeg}°)`;
+    ph.gravityArrow = dir.arrow;
+    ph.rotationCount += 1;
+    ph.rotateFlash = 1.0;
+    ph.rotateBannerText = `GRAVITY SHIFT 90° CW → ${dir.arrow} ${dir.label} (${dir.angleDeg}°)`;
+
+    // Kick up dust/sparks & gentle impulse to sell the 90° shift physically
+    state.screenShake = Math.min(9, state.screenShake + 5.2);
+    state.flashAlpha = Math.max(state.flashAlpha, 0.14);
+    for (let i = 0; i < 12; i++) {
+      state.nodeSparks.push({
+        x: state.player.x + (Math.random() - 0.5) * 38,
+        y: state.player.y - 26 + (Math.random() - 0.5) * 28,
+        vx: dir.gx * (45 + Math.random() * 55) + (Math.random() - 0.5) * 36,
+        vy: dir.gy * (45 + Math.random() * 55) + (Math.random() - 0.5) * 36,
+        r: 1.6 + Math.random() * 2.0,
+        life: 0,
+        maxLife: 0.4 + Math.random() * 0.35,
+        color: '#9ee8ff',
+      });
+    }
+    // Re-verify player boundaries immediately after orientation change
+    resolvePlayerBounds(state.player);
+    audio.playGravityShift(nextStep);
+    showKilnFeedback(`GRAVITY → ${dir.label} (${dir.angleDeg}°)`, '#8be2ff', 1.7);
+  }
+
+  function registerPlayerAction(actionName = 'ACTION') {
+    if (state.mode !== MODE.PLAYING) return;
+    const ph = state.physics;
+    ph.totalActions += 1;
+    ph.actionCount += 1;
+    if (ph.actionCount >= ACTIONS_PER_GRAVITY_SHIFT) {
+      ph.actionCount = 0;
+      rotateGravityClockwise();
+    }
+    void actionName;
   }
 
   function createTutorialState() {
@@ -2067,6 +2169,8 @@
 
     // Phase 5: Evaluate color match against active Kiln Zone recipe
     evaluateKilnColorMatch(true);
+    // Phase 12: Count node change toward every-5th-action 90° CW gravity rotation
+    registerPlayerAction('NODE');
     syncDomHud(true);
   }
 
@@ -2145,6 +2249,9 @@
     }
 
     audio.playBellowsWhoosh(0.95 + Math.random() * 0.2);
+    // Phase 12: Count bellows pump toward every-5th-action 90° CW gravity rotation
+    registerPlayerAction('PUMP');
+    syncDomHud(true);
   }
 
   // Event listeners
@@ -2618,8 +2725,13 @@
     } else if (p.animState === 'walk' || p.animState === 'run') {
       hud.playerDot.classList.add('is-active');
     }
+    const ph = state.physics;
     hud.playerZone.textContent =
-      p.nearBellows && state.mode === MODE.PLAYING ? 'AT BELLOWS' : `POS ${Math.round(p.x)},${Math.round(p.y)}`;
+      state.mode === MODE.PLAYING
+        ? `GRAV ${ph.gravityArrow}${ph.gravityAngleDeg}° · ${ph.actionCount}/${ACTIONS_PER_GRAVITY_SHIFT}`
+        : p.nearBellows
+          ? 'AT BELLOWS'
+          : `POS ${Math.round(p.x)},${Math.round(p.y)}`;
 
     // Core & Forge temperatures
     hud.coreTemp.textContent = `${Math.round(k.coreTemp)}°C`;
@@ -2683,10 +2795,16 @@
 
   function resolvePlayerBounds(p) {
     // 1. Keep player cleanly inside playable floor & viewport margins
+    // Account for gravity orientation so sprite never clips out at 0°, 90°, 180°, or 270°
     const depthScale =
       0.92 + ((p.y - FLOOR_BOUNDS.minY) / (FLOOR_BOUNDS.maxY - FLOOR_BOUNDS.minY)) * 0.16;
-    const minScreenX = Math.max(FLOOR_BOUNDS.minX, FLOOR_BOUNDS.spriteHalfW * depthScale);
-    const maxScreenX = Math.min(FLOOR_BOUNDS.maxX, WIDTH - FLOOR_BOUNDS.spriteHalfW * depthScale);
+    const gSideways = state.physics && (state.physics.gravityStep === 1 || state.physics.gravityStep === 3);
+    const padX = (gSideways ? FLOOR_BOUNDS.spriteHalfW + 10 : FLOOR_BOUNDS.spriteHalfW) * depthScale;
+    const padTopY = state.physics && state.physics.gravityStep === 2 ? 12 : 0;
+    const minScreenX = Math.max(FLOOR_BOUNDS.minX, padX);
+    const maxScreenX = Math.min(FLOOR_BOUNDS.maxX, WIDTH - padX);
+    const minScreenY = FLOOR_BOUNDS.minY + padTopY;
+    const maxScreenY = FLOOR_BOUNDS.maxY;
 
     if (p.x < minScreenX) {
       p.x = minScreenX;
@@ -2696,30 +2814,30 @@
       if (p.vx > 0) p.vx = 0;
     }
 
-    if (p.y < FLOOR_BOUNDS.minY) {
-      p.y = FLOOR_BOUNDS.minY;
+    if (p.y < minScreenY) {
+      p.y = minScreenY;
       if (p.vy < 0) p.vy = 0;
-    } else if (p.y > FLOOR_BOUNDS.maxY) {
-      p.y = FLOOR_BOUNDS.maxY;
+    } else if (p.y > maxScreenY) {
+      p.y = maxScreenY;
       if (p.vy > 0) p.vy = 0;
     }
 
     // 2. Smooth elliptical collision push-out around the oak stump / anvil
     const dx = p.x - ANVIL_COLLIDER.x;
     const dy = p.y - ANVIL_COLLIDER.y;
-    const normDistSq =
-      (dx * dx) / (ANVIL_COLLIDER.rx * ANVIL_COLLIDER.rx) +
-      (dy * dy) / (ANVIL_COLLIDER.ry * ANVIL_COLLIDER.ry);
+    const rx = gSideways ? ANVIL_COLLIDER.rx + 4 : ANVIL_COLLIDER.rx;
+    const ry = gSideways ? ANVIL_COLLIDER.ry + 4 : ANVIL_COLLIDER.ry;
+    const normDistSq = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
     if (normDistSq < 1 && normDistSq > 0.0001) {
       const scale = 1 / Math.sqrt(normDistSq);
       p.x = ANVIL_COLLIDER.x + dx * scale;
       p.y = ANVIL_COLLIDER.y + dy * scale;
       // Gently re-clamp inside outer screen walls after push-out
       p.x = clamp(p.x, minScreenX, maxScreenX);
-      p.y = clamp(p.y, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
+      p.y = clamp(p.y, minScreenY, maxScreenY);
       // Cancel inward velocity component along collision normal
-      const nx = dx / (ANVIL_COLLIDER.rx * ANVIL_COLLIDER.rx);
-      const ny = dy / (ANVIL_COLLIDER.ry * ANVIL_COLLIDER.ry);
+      const nx = dx / (rx * rx);
+      const ny = dy / (ry * ry);
       const nLen = Math.hypot(nx, ny) || 1;
       const vn = (p.vx * nx + p.vy * ny) / nLen;
       if (vn < 0) {
@@ -2743,8 +2861,14 @@
     const usingKeyboard = moveX !== 0 || moveY !== 0;
     if (usingKeyboard) {
       p.moveTarget = null;
+      // Phase 12: Rotate keyboard movement direction 90° CW per gravity step
+      if (state.physics && state.physics.gravityStep !== 0) {
+        const rot = rotateVectorCW90(moveX, moveY, state.physics.gravityStep);
+        moveX = rot.x;
+        moveY = rot.y;
+      }
     } else if (p.moveTarget) {
-      // Optional click-to-walk on the workshop floor
+      // Optional click-to-walk on the workshop floor (always uses world coordinates)
       const tx = p.moveTarget.x - p.x;
       const ty = p.moveTarget.y - p.y;
       const dist = Math.hypot(tx, ty);
@@ -2768,9 +2892,15 @@
     const speedMult = isSprinting ? p.sprintMultiplier : 1;
     p.sprintRatio = damp(p.sprintRatio, isSprinting ? 1 : 0, 10, dt);
 
+    // Subtle environmental gravity pull when gravity is rotated away from DOWN (0°)
+    const ph = state.physics;
+    const pullMag = ph.gravityStep === 0 ? 0 : 28 + ph.rotateFlash * 64;
+    const pullX = ph.gx * pullMag;
+    const pullY = ph.gy * pullMag;
+
     // Frame-rate-independent acceleration and deceleration damping
-    const targetVx = moveX * p.speedX * speedMult;
-    const targetVy = moveY * p.speedY * speedMult;
+    const targetVx = moveX * p.speedX * speedMult + pullX;
+    const targetVy = moveY * p.speedY * speedMult + pullY;
     const rateX = Math.abs(targetVx) > Math.abs(p.vx) ? p.accelRate : p.decelRate;
     const rateY = Math.abs(targetVy) > Math.abs(p.vy) ? p.accelRate : p.decelRate;
     p.vx = damp(p.vx, targetVx, rateX, dt);
@@ -2868,9 +2998,14 @@
 
   function updateAmbientParticles(dt) {
     const heatNorm = clamp((state.temperature - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1);
+    const ph = state.physics;
+    // Decay gravity shift flash and smoothly interpolate compass/lantern angle
+    ph.rotateFlash = Math.max(0, ph.rotateFlash - dt * 1.15);
+    const targetRad = (ph.rotationCount * Math.PI) / 2;
+    ph.visualGravityAngle = damp(ph.visualGravityAngle, targetRad, 8.5, dt);
 
-    // Spawn rising embers proportional to forge heat (no charcoal draft push in Level 1)
-    const draftX = state.physics.charcoalDrafts ? state.physics.draftWindX : 0;
+    // Spawn rising embers proportional to forge heat (buoyancy opposes current gravity direction)
+    const draftX = ph.charcoalDrafts ? ph.draftWindX : 0;
     const emberSpawnRate = (state.level === 1 ? 5.5 : 7) + heatNorm * (state.level === 1 ? 14 : 22);
     if (Math.random() < dt * emberSpawnRate) {
       spawnEmber(false, false);
@@ -2878,25 +3013,29 @@
     for (let i = state.embers.length - 1; i >= 0; i--) {
       const e = state.embers[i];
       e.life += dt;
-      e.x += (e.vx + draftX) * dt + Math.sin(state.time * 6 + e.hueShift * 10) * 12 * dt;
-      e.y += e.vy * dt;
+      const buoySpeed = Math.abs(e.vy) || 60;
+      const rotVel = rotateVectorCW90(e.vx, -buoySpeed, ph.gravityStep);
+      e.x += (rotVel.x + draftX) * dt + Math.sin(state.time * 6 + e.hueShift * 10) * 10 * dt;
+      e.y += rotVel.y * dt;
       e.vx *= 0.985;
-      if (e.life >= e.maxLife || e.y < 140) {
+      if (e.life >= e.maxLife || e.y < 120 || e.y > HEIGHT - 8 || e.x < 8 || e.x > WIDTH - 8) {
         state.embers.splice(i, 1);
       }
     }
 
-    // Smoke wisps rising into hood
+    // Smoke wisps rising opposite gravity
     if (Math.random() < dt * (4 + (1 - heatNorm) * 4)) {
       spawnSmoke(false);
     }
     for (let i = state.smoke.length - 1; i >= 0; i--) {
       const s = state.smoke[i];
       s.life += dt;
-      s.x += s.vx * dt + Math.sin(state.time * 1.5 + i) * 6 * dt;
-      s.y += s.vy * dt;
+      const smokeSpd = Math.abs(s.vy) || 30;
+      const rotS = rotateVectorCW90(s.vx, -smokeSpd, ph.gravityStep);
+      s.x += rotS.x * dt + Math.sin(state.time * 1.5 + i) * 5 * dt;
+      s.y += rotS.y * dt;
       s.r += s.growth * dt;
-      if (s.life >= s.maxLife || s.y < 20) {
+      if (s.life >= s.maxLife || s.y < 16 || s.y > HEIGHT + 20 || s.x < -30 || s.x > WIDTH + 30) {
         state.smoke.splice(i, 1);
       }
     }
@@ -2940,13 +3079,14 @@
       state.kiln.signalPhase = (state.kiln.signalPhase + dt * 1.35) % 1;
     }
 
-    // Update colored filament node sparks
+    // Update colored filament node sparks (accelerated along rotated gravity vector)
     for (let i = state.nodeSparks.length - 1; i >= 0; i--) {
       const sp = state.nodeSparks[i];
       sp.life += dt;
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
-      sp.vy += 90 * dt;
+      sp.vx += ph.gx * 90 * dt;
+      sp.vy += ph.gy * 90 * dt;
       if (sp.life >= sp.maxLife) {
         state.nodeSparks.splice(i, 1);
       }
@@ -2970,12 +3110,12 @@
       });
     }
 
-    // Player footstep dust puffs
+    // Player footstep dust puffs (drift subtly with gravity)
     for (let i = state.floorDust.length - 1; i >= 0; i--) {
       const fd = state.floorDust[i];
       fd.life += dt;
-      fd.x += fd.vx * dt;
-      fd.y += fd.vy * dt;
+      fd.x += (fd.vx + ph.gx * 16) * dt;
+      fd.y += (fd.vy + ph.gy * 16) * dt;
       fd.r += dt * 8;
       if (fd.life >= fd.maxLife) {
         state.floorDust.splice(i, 1);
@@ -4247,7 +4387,8 @@
   }
 
   function drawHangingLantern(g, pivotX, pivotY) {
-    const sway = Math.sin(state.time * 1.45) * 0.06;
+    const baseTilt = state.physics ? state.physics.visualGravityAngle : 0;
+    const sway = baseTilt + Math.sin(state.time * 1.45) * 0.06;
     g.save();
     g.translate(pivotX, pivotY);
     g.rotate(sway);
@@ -4414,10 +4555,30 @@
     g.ellipse(0, 3, 25 * shadowScale, 8.5 * shadowScale, 0, 0, Math.PI * 2);
     g.fill();
 
-    // Smooth horizontal flip & squash-stretch rig
+    // Subtle diegetic gravity compass ring under player feet when gravity is rotated
+    if (state.physics && state.physics.gravityStep !== 0 && state.mode === MODE.PLAYING) {
+      const ph = state.physics;
+      g.save();
+      g.strokeStyle = `rgba(139, 226, 255, ${0.52 + ph.rotateFlash * 0.42})`;
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.ellipse(0, 3, 30, 10.5, 0, 0, Math.PI * 2);
+      g.stroke();
+      // Small directional pointer tick pointing toward current gravity pull
+      const ax = ph.gx * 34;
+      const ay = 3 + ph.gy * 12;
+      g.fillStyle = '#9ee8ff';
+      g.beginPath();
+      g.arc(ax, ay, 3.0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+
+    // Smooth horizontal flip, squash-stretch, & gentle lean toward active gravity
+    const gravLean = state.physics ? state.physics.gx * 0.08 : 0;
     g.scale(flipScale * squashX, stretchY);
     g.translate(lungeX, bobY);
-    g.rotate(lungeTilt);
+    g.rotate(lungeTilt + gravLean * (p.facing >= 0 ? 1 : -1));
 
     // 2. Back leg & heavy cuffed boot
     g.save();
@@ -5261,26 +5422,85 @@
     g.fillStyle = '#f8e6c6';
     g.fillText(`${Math.round(k.coreIntegrity)}%`, hudX + hudW - 11, stabY + 4.5);
 
-    // Phase 9: Compact environment condition badge (normal gravity, no active charcoal drafts)
+    // Phase 9 & 12: Compact Gravity Rotation Compass, 5-action countdown pips & draft badge
+    const ph = state.physics;
     const physY = 182;
-    const physH = 20;
-    g.fillStyle = 'rgba(16, 12, 10, 0.88)';
-    roundRectPath(g, hudX, physY, hudW, physH, 5);
+    const physH = 30;
+    g.fillStyle = 'rgba(14, 14, 16, 0.9)';
+    roundRectPath(g, hudX, physY, hudW, physH, 6);
     g.fill();
-    g.strokeStyle = state.physics.charcoalDrafts
-      ? 'rgba(255, 148, 42, 0.65)'
-      : 'rgba(180, 130, 56, 0.45)';
-    g.lineWidth = 1.2;
+    g.strokeStyle =
+      ph.rotateFlash > 0.08
+        ? '#9ee8ff'
+        : ph.actionCount === ACTIONS_PER_GRAVITY_SHIFT - 1
+          ? 'rgba(255, 200, 82, 0.85)'
+          : ph.gravityStep !== 0
+            ? 'rgba(120, 210, 255, 0.65)'
+            : 'rgba(180, 130, 56, 0.45)';
+    g.lineWidth = ph.rotateFlash > 0.08 ? 1.9 : 1.2;
     g.stroke();
+
+    // Line 1: Gravity vector arrow & degree + Draft status
     g.font = 'bold 8px "Consolas", monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillStyle = state.physics.charcoalDrafts ? '#ffd080' : '#b8e8cd';
+    g.fillStyle = ph.gravityStep !== 0 ? '#9ee8ff' : '#b8e8cd';
     g.fillText(
-      `GRAV ${state.physics.gravityScale.toFixed(1)}× · DRAFTS ${state.physics.draftLabel}`,
+      `GRAV ${ph.gravityArrow} ${ph.gravityAngleDeg}° · DRAFTS ${ph.draftLabel}`,
       hudX + hudW * 0.5,
-      physY + physH * 0.5 + 0.5
+      physY + 9.5
     );
+
+    // Line 2: 5-action countdown pips before next 90° CW gravity shift
+    g.font = 'bold 7.2px "Trebuchet MS", sans-serif';
+    g.textAlign = 'left';
+    g.fillStyle = ph.actionCount === ACTIONS_PER_GRAVITY_SHIFT - 1 ? '#ffd87a' : '#a89275';
+    g.fillText('NEXT SHIFT', hudX + 10, physY + 21.5);
+    for (let i = 0; i < ACTIONS_PER_GRAVITY_SHIFT; i++) {
+      const px = hudX + 74 + i * 16;
+      const py = physY + 21.5;
+      const filled = i < ph.actionCount;
+      g.fillStyle = filled
+        ? ph.actionCount === ACTIONS_PER_GRAVITY_SHIFT - 1
+          ? '#ffd166'
+          : '#8be2ff'
+        : '#2b2523';
+      g.beginPath();
+      g.arc(px, py, 3.6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = filled ? '#d8f6ff' : '#574d48';
+      g.lineWidth = 0.9;
+      g.stroke();
+    }
+
+    // Brief directional glow edge & centered toast banner when gravity shifts 90° CW
+    if (state.mode === MODE.PLAYING && ph.rotateFlash > 0.04) {
+      g.save();
+      g.globalAlpha = Math.min(1, ph.rotateFlash * 1.2);
+      // Edge indicator along the new gravity direction
+      g.fillStyle = 'rgba(122, 218, 255, 0.34)';
+      if (ph.gravityStep === 0) g.fillRect(0, HEIGHT - 10, WIDTH, 10);
+      else if (ph.gravityStep === 1) g.fillRect(0, 0, 10, HEIGHT);
+      else if (ph.gravityStep === 2) g.fillRect(0, 0, WIDTH, 10);
+      else g.fillRect(WIDTH - 10, 0, 10, HEIGHT);
+
+      // Toast pill
+      const tw = 276;
+      const tx = WIDTH * 0.5 - tw * 0.5;
+      const ty = 158;
+      g.fillStyle = 'rgba(10, 20, 26, 0.94)';
+      roundRectPath(g, tx, ty, tw, 24, 6);
+      g.fill();
+      g.strokeStyle = '#9ee8ff';
+      g.lineWidth = 1.6;
+      g.stroke();
+      g.font = 'bold 10.5px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#dff6ff';
+      g.fillText(ph.rotateBannerText, WIDTH * 0.5, ty + 12.5);
+      g.restore();
+    }
 
     g.restore();
   }
