@@ -285,6 +285,8 @@
     },
     pyrometer: createPyrometerState(),
     kiln: createKilnZoneState(0),
+    physics: createPhysicsState(1),
+    tutorial: createTutorialState(),
     player: {
       x: 590,
       y: 422,
@@ -439,6 +441,38 @@
     MELT: 1100,
     START: 680,
   };
+
+  // Phase 9: Level 1 onboarding physics & gentle balancing (normal gravity, no active charcoal drafts)
+  const LEVEL_1_CONFIG = {
+    gravityScale: 1.0,
+    charcoalDrafts: false,
+    draftWindX: 0,
+    coreHeatRateScale: 0.44, // gentler core buildup while learning two-node matching
+    furnaceCoolingScale: 0.72, // easier hearth temperature control
+    regulationRateScale: 1.25, // smooth, encouraging first-zone progress
+  };
+
+  function createPhysicsState(level = 1) {
+    const isLevel1 = level === 1;
+    return {
+      gravityScale: isLevel1 ? LEVEL_1_CONFIG.gravityScale : 1.0,
+      gravityLabel: 'NORMAL (1.0×)',
+      charcoalDrafts: isLevel1 ? LEVEL_1_CONFIG.charcoalDrafts : false,
+      draftWindX: 0,
+      draftLabel: 'OFF',
+    };
+  }
+
+  function createTutorialState() {
+    return {
+      active: true,
+      dismissed: false,
+      completed: false,
+      step: 1, // 1=Match Node B, 2=Pump Bellows, 3=Regulate TEMPER, 4=Complete ANNEAL
+      pumpedDuringStep: false,
+      stepFlash: 0,
+    };
+  }
 
   function createKilnZoneState(zoneIndex = 0) {
     const z = KILN_ZONES[zoneIndex % KILN_ZONES.length];
@@ -1509,6 +1543,8 @@
     state.bellows.airPulse = 0;
     state.pyrometer = createPyrometerState();
     state.kiln = createKilnZoneState(0);
+    state.physics = createPhysicsState(1);
+    state.tutorial = createTutorialState();
     applyKilnZoneTargets(0);
     evaluateKilnColorMatch(false);
     state.nodeSparks = [];
@@ -1720,6 +1756,12 @@
     if (leveledUp) {
       state.level = newLevel;
       state.score += 100;
+      state.physics = createPhysicsState(newLevel);
+      state.tutorial.active = false;
+      state.tutorial.completed = true;
+    } else if (state.level === 1 && k.zonesCompleted === 1) {
+      state.tutorial.step = 4;
+      state.tutorial.stepFlash = 1;
     }
 
     // Pick next distinct kiln zone recipe & vent excess core pressure safely
@@ -1814,6 +1856,9 @@
     state.bellows.cooldown = 0.24;
     state.bellows.pumpCount += 1;
     state.bellows.airPulse = 1;
+    if (state.level === 1 && state.tutorial.active) {
+      state.tutorial.pumpedDuringStep = true;
+    }
 
     state.player.pumpAnim = 1;
     state.player.facing = -1;
@@ -1874,6 +1919,9 @@
         cycleFilamentNode(0);
       } else if (code === 'KeyF') {
         cycleFilamentNode(1);
+      } else if (code === 'KeyH' && state.level === 1 && !state.tutorial.completed) {
+        state.tutorial.dismissed = !state.tutorial.dismissed;
+        syncDomHud(true);
       }
     }
   });
@@ -2039,13 +2087,40 @@
 
     // 3. Forge Temperature, Kiln Zone Color Regulation & Pyrometer Scoring Logic
     const k = state.kiln;
+    const isLevel1 = state.level === 1;
     const isMatched = k.matchStatus === 'matched';
-    const coolingBase = 52 + (state.temperature - TEMP_MIN) * 0.055;
+    const coolingBase =
+      (52 + (state.temperature - TEMP_MIN) * 0.055) *
+      (isLevel1 ? LEVEL_1_CONFIG.furnaceCoolingScale : 1);
     state.temperature = clamp(state.temperature - coolingBase * dt, TEMP_MIN, TEMP_MAX);
 
     const wasOptimal = state.inOptimalZone;
     state.inOptimalZone =
       state.temperature >= state.targetMin && state.temperature <= state.targetMax;
+
+    // Phase 9: Progress Level 1 guided tutorial steps cleanly from player actions
+    if (isLevel1 && state.tutorial.active && !state.tutorial.completed) {
+      const tut = state.tutorial;
+      tut.stepFlash = Math.max(0, tut.stepFlash - dt * 1.4);
+      if (k.zonesCompleted >= 1) {
+        if (tut.step < 4) {
+          tut.step = 4;
+          tut.stepFlash = 1;
+        }
+      } else if (!isMatched) {
+        tut.step = 1;
+      } else if (state.temperature < state.targetMin && !tut.pumpedDuringStep) {
+        if (tut.step !== 2) {
+          tut.step = 2;
+          tut.stepFlash = 1;
+        }
+      } else if (tut.step < 3) {
+        tut.step = 3;
+        tut.stepFlash = 1;
+      }
+    }
+
+    const regScale = isLevel1 ? LEVEL_1_CONFIG.regulationRateScale : 1;
 
     if (isMatched) {
       // Correct filament color combination unlocks Kiln Zone regulation!
@@ -2054,12 +2129,12 @@
         if (!wasOptimal) {
           audio.playChime(587, 0.14, 0.05);
         }
-        k.regulation = clamp(k.regulation + dt * 22, 0, 100);
+        k.regulation = clamp(k.regulation + dt * 22 * regScale, 0, 100);
         state.score += dt * 36;
         state.stability = clamp(state.stability + dt * 6.5, 0, 100);
       } else {
         // Still regulates steadily outside optimal band so color matching always feels rewarding
-        k.regulation = clamp(k.regulation + dt * 6.5, 0, 100);
+        k.regulation = clamp(k.regulation + dt * 6.5 * regScale, 0, 100);
         state.score += dt * 10;
         if (state.temperature > OVERHEAT_WARN) {
           const severity = (state.temperature - OVERHEAT_WARN) / (TEMP_MAX - OVERHEAT_WARN);
@@ -2114,11 +2189,14 @@
           k.coreTemp = Math.min(target, k.coreTemp + pullRate * dt);
         }
       } else if (k.matchStatus === 'wrong') {
-        // Unregulated wrong combination pushes core rapidly upward toward MELT (1100 °C)
-        k.coreTemp = clamp(k.coreTemp + (42 + furnaceHeatBias) * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
+        // Unregulated wrong combination pushes core rapidly upward toward MELT (gentler in Level 1)
+        const heatRate = (42 + furnaceHeatBias) * (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : 1);
+        k.coreTemp = clamp(k.coreTemp + heatRate * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
       } else {
-        // Partial / swapped combination creeps upward dangerously
-        k.coreTemp = clamp(k.coreTemp + (18 + furnaceHeatBias * 0.6) * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
+        // Partial / swapped combination creeps upward dangerously (gentler in Level 1)
+        const partialRate =
+          (18 + furnaceHeatBias * 0.6) * (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : 1);
+        k.coreTemp = clamp(k.coreTemp + partialRate * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
       }
 
       if (k.coreTemp > k.peakCoreTemp) k.peakCoreTemp = k.coreTemp;
@@ -2166,6 +2244,18 @@
     }
     if (k.tempState === 'CRITICAL') {
       return `CRITICAL! Core at ${Math.round(k.coreTemp)}°C (melt ${KILN_TEMP.MELT}°C) — Match A:${reqA} + B:${reqB} NOW to cool it!`;
+    }
+    if (state.level === 1 && state.tutorial.active && !state.tutorial.completed) {
+      if (state.tutorial.step === 1) {
+        return `LVL 1 · STEP 1/4: Press [2] or click the ${reqB} swatch under Node B to match A:${reqA} + B:${reqB}.`;
+      }
+      if (state.tutorial.step === 2) {
+        return `LVL 1 · STEP 2/4: Great match! Press SPACE (or click bellows) to heat the hearth to ${state.targetMin}–${state.targetMax}°C.`;
+      }
+      if (state.tutorial.step === 3) {
+        return `LVL 1 · STEP 3/4: Hold steady! Kiln Zone ${k.name} regulates to 100% while colors stay matched (${Math.round(k.regulation)}%).`;
+      }
+      return `LVL 1 · STEP 4/4: Final zone! Set Node A to ${reqA} [1] and Node B to ${reqB} [2] to clear Level 1.`;
     }
     if (k.matchStatus !== 'matched') {
       if (k.isSwapped) {
@@ -2464,14 +2554,16 @@
   function updateAmbientParticles(dt) {
     const heatNorm = clamp((state.temperature - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1);
 
-    // Spawn rising embers proportional to forge heat
-    if (Math.random() < dt * (7 + heatNorm * 22)) {
+    // Spawn rising embers proportional to forge heat (no charcoal draft push in Level 1)
+    const draftX = state.physics.charcoalDrafts ? state.physics.draftWindX : 0;
+    const emberSpawnRate = (state.level === 1 ? 5.5 : 7) + heatNorm * (state.level === 1 ? 14 : 22);
+    if (Math.random() < dt * emberSpawnRate) {
       spawnEmber(false, false);
     }
     for (let i = state.embers.length - 1; i >= 0; i--) {
       const e = state.embers[i];
       e.life += dt;
-      e.x += e.vx * dt + Math.sin(state.time * 6 + e.hueShift * 10) * 12 * dt;
+      e.x += (e.vx + draftX) * dt + Math.sin(state.time * 6 + e.hueShift * 10) * 12 * dt;
       e.y += e.vy * dt;
       e.vx *= 0.985;
       if (e.life >= e.maxLife || e.y < 140) {
@@ -2641,15 +2733,22 @@
     // 11. Subtle diegetic vignette + overheating tint
     drawAtmosphereOverlay(ctx, heatNorm);
 
-    // 12. Diegetic bellows interact prompt during gameplay
-    if (state.mode === MODE.PLAYING && state.player.nearBellows) {
+    // 12. Diegetic bellows interact prompt during gameplay (avoid duplicate during Step 2 tutorial pointer)
+    const showTutPump =
+      state.level === 1 &&
+      state.tutorial.active &&
+      !state.tutorial.completed &&
+      !state.tutorial.dismissed &&
+      state.tutorial.step === 2;
+    if (state.mode === MODE.PLAYING && state.player.nearBellows && !showTutPump) {
       drawBellowsPrompt(ctx);
     }
 
-    // 13. Brass Ember Pyrometer gauge, Kiln Zone Recipe plaque & compact status plaque
+    // 13. Brass Ember Pyrometer gauge, Kiln Zone Recipe plaque, status plaque & Level 1 guide
     drawPyrometerGauge(ctx, heatNorm);
     drawKilnZonePlaque(ctx);
     drawStatusPlaque(ctx);
+    drawLevel1Tutorial(ctx);
 
     // 14. Modal overlays for Menu, Paused, and Game Over
     if (state.mode === MODE.MENU) {
@@ -4763,6 +4862,138 @@
     g.textAlign = 'right';
     g.fillStyle = '#f8e6c6';
     g.fillText(`${Math.round(k.coreIntegrity)}%`, hudX + hudW - 11, stabY + 4.5);
+
+    // Phase 9: Compact environment condition badge (normal gravity, no active charcoal drafts)
+    const physY = 182;
+    const physH = 20;
+    g.fillStyle = 'rgba(16, 12, 10, 0.88)';
+    roundRectPath(g, hudX, physY, hudW, physH, 5);
+    g.fill();
+    g.strokeStyle = state.physics.charcoalDrafts
+      ? 'rgba(255, 148, 42, 0.65)'
+      : 'rgba(180, 130, 56, 0.45)';
+    g.lineWidth = 1.2;
+    g.stroke();
+    g.font = 'bold 8px "Consolas", monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = state.physics.charcoalDrafts ? '#ffd080' : '#b8e8cd';
+    g.fillText(
+      `GRAV ${state.physics.gravityScale.toFixed(1)}× · DRAFTS ${state.physics.draftLabel}`,
+      hudX + hudW * 0.5,
+      physY + physH * 0.5 + 0.5
+    );
+
+    g.restore();
+  }
+
+  // Phase 9: Diegetic Level 1 two-node tutorial beacons & step banner
+  function drawLevel1Tutorial(g) {
+    if (state.mode !== MODE.PLAYING) return;
+    const tut = state.tutorial;
+    if (state.level !== 1 || !tut.active || tut.completed || tut.dismissed) return;
+    if (state.kiln.tempState === 'CRITICAL') return; // never block critical meltdown alert
+
+    const k = state.kiln;
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 6.5);
+    const bob = Math.sin(state.time * 5.2) * 3.5;
+
+    g.save();
+
+    // Helper for small pulsing downward pointer chevron
+    const drawPointer = (px, py, label, color) => {
+      g.save();
+      g.fillStyle = 'rgba(16, 11, 8, 0.92)';
+      const w = Math.max(66, label.length * 6.2 + 16);
+      roundRectPath(g, px - w * 0.5, py - 24, w, 18, 4);
+      g.fill();
+      g.strokeStyle = color;
+      g.lineWidth = 1.4;
+      g.stroke();
+
+      g.font = 'bold 8.5px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#fff5dc';
+      g.fillText(label, px, py - 14.5);
+
+      g.fillStyle = color;
+      g.beginPath();
+      g.moveTo(px - 5, py - 5);
+      g.lineTo(px + 5, py - 5);
+      g.lineTo(px, py + 2);
+      g.closePath();
+      g.fill();
+      g.restore();
+    };
+
+    // 1. Contextual world beacons based on current Level 1 onboarding step
+    let bannerText = '';
+    let bannerColor = '#f1c96e';
+
+    if (tut.step === 1 || (tut.step === 4 && k.matchStatus !== 'matched')) {
+      // Point directly at the first mismatched node's required swatch orb
+      const targetIdx = !k.nodeAMatch ? 0 : 1;
+      const reqColorIdx = targetIdx === 0 ? k.reqA : k.reqB;
+      const node = state.pyrometer.nodes[targetIdx];
+      const fc = FILAMENT_COLORS[reqColorIdx];
+      const sx = node.swatchStartX + reqColorIdx * SWATCH_SPACING;
+      const sy = node.swatchY;
+
+      g.strokeStyle = fc.glow;
+      g.lineWidth = 2.2;
+      g.globalAlpha = 0.65 + pulse * 0.35;
+      g.beginPath();
+      g.arc(sx, sy, SWATCH_RADIUS + 4.5 + pulse * 2.5, 0, Math.PI * 2);
+      g.stroke();
+      g.globalAlpha = 1;
+
+      drawPointer(
+        node.x,
+        node.y - 34 + bob,
+        `SET ${node.id} → ${fc.name} [${node.keyHint}]`,
+        fc.glow
+      );
+
+      bannerText =
+        tut.step === 1
+          ? `STEP 1/4 · Match Node B to ${fc.name} (key [2] or click orb)`
+          : `STEP 4/4 · Match A:${FILAMENT_COLORS[k.reqA].name} + B:${FILAMENT_COLORS[k.reqB].name}`;
+      bannerColor = fc.glow;
+    } else if (tut.step === 2) {
+      drawPointer(626, 204 + bob, 'PUMP [SPACE]', '#ffd166');
+      bannerText = `STEP 2/4 · Pump bellows to heat hearth (${state.targetMin}–${state.targetMax}°C)`;
+      bannerColor = '#ffd166';
+    } else if (tut.step === 3) {
+      g.strokeStyle = `rgba(98, 240, 160, ${0.45 + pulse * 0.45})`;
+      g.lineWidth = 2.5;
+      roundRectPath(g, KILN.x + 12, KILN.y + 72, KILN.w - 24, 15, 5);
+      g.stroke();
+      drawPointer(KILN.mouthX, KILN.y - 4 + bob, 'HOLD 100%', '#7dffb2');
+      bannerText = `STEP 3/4 · Colors locked! Hold steady to lock ${k.name}`;
+      bannerColor = '#7dffb2';
+    } else {
+      bannerText = `STEP 4/4 · Hold ${k.name} at 100% to clear Level 1!`;
+      bannerColor = '#7dffb2';
+    }
+
+    // 2. Compact tutorial step banner directly beneath Kiln Zone plaque (open wall band)
+    const bx = 330;
+    const by = 126;
+    const bw = 300;
+    const bh = 24;
+    g.fillStyle = 'rgba(16, 11, 9, 0.9)';
+    roundRectPath(g, bx, by, bw, bh, 6);
+    g.fill();
+    g.strokeStyle = bannerColor;
+    g.lineWidth = 1.3 + tut.stepFlash * 1.4;
+    g.stroke();
+
+    g.font = 'bold 9.5px "Trebuchet MS", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#fff4da';
+    g.fillText(`${bannerText}  [H]`, bx + bw * 0.5, by + bh * 0.5 + 0.5);
 
     g.restore();
   }
