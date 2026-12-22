@@ -81,6 +81,49 @@
           <span id="pause-label">PAUSE</span>
         </button>
       </div>
+
+      <section
+        id="victory-overlay"
+        class="victory-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="victory-title"
+        hidden
+      >
+        <div class="victory-card">
+          <span class="victory-badge" id="victory-badge">KILN REGULATED</span>
+          <h2 id="victory-title" class="victory-title">LEVEL 1 COMPLETE!</h2>
+          <p id="victory-message" class="victory-message">
+            Great work! Both filament nodes held resonance and kept the fragile core safe. Level 2 is now unlocked.
+          </p>
+          <div class="victory-stats">
+            <div class="victory-stat">
+              <span class="stat-label">SCORE</span>
+              <span class="stat-value" id="victory-score">0000</span>
+            </div>
+            <div class="victory-stat">
+              <span class="stat-label">BEST</span>
+              <span class="stat-value stat-gold" id="victory-best">0000</span>
+            </div>
+            <div class="victory-stat">
+              <span class="stat-label">ZONES</span>
+              <span class="stat-value" id="victory-zones">2</span>
+            </div>
+            <div class="victory-stat">
+              <span class="stat-label">TIME</span>
+              <span class="stat-value" id="victory-time">0.0s</span>
+            </div>
+          </div>
+          <div class="victory-actions">
+            <button id="btn-next-level" type="button" class="btn-primary">
+              <span id="next-level-label">NEXT LEVEL &rarr; LEVEL 2</span>
+            </button>
+            <button id="btn-replay" type="button" class="btn-secondary">
+              REPLAY
+            </button>
+          </div>
+        </div>
+      </section>
     </div>
 
     <footer class="control-hint" aria-hidden="true">

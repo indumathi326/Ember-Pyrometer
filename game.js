@@ -56,12 +56,14 @@
   const OVERHEAT_WARN = 1180;
   const FREEZE_WARN = 420;
   const STORAGE_KEY = 'ember_pyrometer_high_score_v1';
+  const UNLOCK_STORAGE_KEY = 'ember_pyrometer_unlocked_level_v1';
 
   // Game states
   const MODE = {
     MENU: 'MENU',
     PLAYING: 'PLAYING',
     PAUSED: 'PAUSED',
+    VICTORY: 'VICTORY',
     GAMEOVER: 'GAMEOVER',
   };
 
@@ -72,6 +74,21 @@
   const muteLabel = document.getElementById('mute-label');
   const pauseBtn = document.getElementById('btn-pause');
   const pauseLabel = document.getElementById('pause-label');
+
+  // Victory overlay DOM references
+  const victoryUI = {
+    overlay: document.getElementById('victory-overlay'),
+    badge: document.getElementById('victory-badge'),
+    title: document.getElementById('victory-title'),
+    message: document.getElementById('victory-message'),
+    score: document.getElementById('victory-score'),
+    best: document.getElementById('victory-best'),
+    zones: document.getElementById('victory-zones'),
+    time: document.getElementById('victory-time'),
+    nextBtn: document.getElementById('btn-next-level'),
+    nextLabel: document.getElementById('next-level-label'),
+    replayBtn: document.getElementById('btn-replay'),
+  };
 
   // Responsive HUD DOM references
   const hud = {
@@ -131,6 +148,23 @@
   function saveHighScore(score) {
     try {
       localStorage.setItem(STORAGE_KEY, String(Math.floor(score)));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+
+  function loadUnlockedLevel() {
+    try {
+      const saved = parseInt(localStorage.getItem(UNLOCK_STORAGE_KEY) || '1', 10);
+      return Number.isFinite(saved) && saved >= 1 ? saved : 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  function saveUnlockedLevel(level) {
+    try {
+      localStorage.setItem(UNLOCK_STORAGE_KEY, String(Math.max(1, Math.floor(level))));
     } catch {
       // Ignore storage errors in restricted contexts
     }
@@ -266,6 +300,8 @@
     time: 0,
     elapsed: 0,
     level: 1,
+    unlockedLevel: loadUnlockedLevel(),
+    completedLevel: 0,
     score: 0,
     highScore: loadHighScore(),
     temperature: START_TEMP,
@@ -1529,6 +1565,7 @@
     state.mode = MODE.PLAYING;
     state.elapsed = 0;
     state.level = 1;
+    state.completedLevel = 0;
     state.score = 0;
     state.temperature = START_TEMP;
     state.stability = 100;
@@ -1548,6 +1585,7 @@
     applyKilnZoneTargets(0);
     evaluateKilnColorMatch(false);
     state.nodeSparks = [];
+    hideVictoryModal();
     syncDomHud(true);
     state.player.x = 590;
     state.player.y = 422;
@@ -1722,6 +1760,114 @@
     k.tempState = classifyKilnTemp(k.coreTemp);
   }
 
+  function hideVictoryModal() {
+    if (victoryUI.overlay) {
+      victoryUI.overlay.hidden = true;
+    }
+  }
+
+  function showVictoryModal(clearedLevel, nextLevel) {
+    if (!victoryUI.overlay) return;
+    victoryUI.badge.textContent = clearedLevel === 1 ? 'LEVEL 1 CLEARED · KILN REGULATED' : `LEVEL ${clearedLevel} CLEARED`;
+    victoryUI.title.textContent = `LEVEL ${clearedLevel} COMPLETE!`;
+    victoryUI.message.textContent =
+      clearedLevel === 1
+        ? `Outstanding work! You matched both filament nodes, regulated the kiln, and protected the fragile core. Level ${nextLevel} is now unlocked.`
+        : `Kiln mastered! All thermal zones locked with the core intact. Ready for Level ${nextLevel}?`;
+    victoryUI.score.textContent = String(Math.floor(state.score)).padStart(4, '0');
+    victoryUI.best.textContent = String(Math.floor(state.highScore)).padStart(4, '0');
+    victoryUI.zones.textContent = String(state.kiln.zonesCompleted);
+    victoryUI.time.textContent = `${state.elapsed.toFixed(1)}s`;
+    victoryUI.nextLabel.textContent = `NEXT LEVEL → LEVEL ${nextLevel}`;
+    victoryUI.overlay.hidden = false;
+    if (victoryUI.nextBtn) {
+      victoryUI.nextBtn.focus();
+    }
+  }
+
+  function triggerLevelVictory(clearedLevel) {
+    const k = state.kiln;
+    const nextLevel = clearedLevel + 1;
+    state.completedLevel = clearedLevel;
+    state.mode = MODE.VICTORY;
+    state.score += 100;
+    state.flashAlpha = 0.24;
+
+    if (state.score > state.highScore) {
+      state.highScore = Math.floor(state.score);
+      saveHighScore(state.highScore);
+    }
+
+    // Unlock the next level persistently
+    if (nextLevel > state.unlockedLevel) {
+      state.unlockedLevel = nextLevel;
+      saveUnlockedLevel(state.unlockedLevel);
+    }
+
+    // Complete Level 1 onboarding cleanly
+    if (clearedLevel === 1) {
+      state.tutorial.active = false;
+      state.tutorial.completed = true;
+    }
+
+    // Prepare next kiln recipe behind the victory dialog
+    const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
+    applyKilnZoneTargets(nextIdx);
+    evaluateKilnColorMatch(false);
+
+    // Extra golden celebration spark shower from Kiln II
+    for (let i = 0; i < 24; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 55 + Math.random() * 130;
+      state.nodeSparks.push({
+        x: KILN.mouthX + (Math.random() - 0.5) * 32,
+        y: KILN.mouthY - 8,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 52,
+        r: 2.0 + Math.random() * 2.8,
+        life: 0,
+        maxLife: 0.65 + Math.random() * 0.55,
+        color: i % 2 === 0 ? '#ffe88a' : '#7dffb2',
+      });
+    }
+
+    updateControlLabels();
+    syncDomHud(true);
+    showVictoryModal(clearedLevel, nextLevel);
+    audio.playZoneComplete();
+  }
+
+  function startNextLevel() {
+    if (state.mode !== MODE.VICTORY) return;
+    audio.unlock();
+    const nextLevel = Math.max(state.completedLevel + 1, state.level + 1);
+    state.level = nextLevel;
+    state.physics = createPhysicsState(nextLevel);
+    state.mode = MODE.PLAYING;
+    state.flashAlpha = 0.2;
+    state.screenShake = 0;
+    state.bellows.compression = 0;
+    state.bellows.cooldown = 0;
+    state.bellows.airPulse = 0;
+
+    // Safely stabilize core & forge entering the unlocked level
+    state.kiln.regulation = 0;
+    state.kiln.coreTemp = KILN_TEMP.SAFE_MID;
+    state.kiln.coreIntegrity = Math.max(state.kiln.coreIntegrity, 85);
+    state.kiln.tempState = classifyKilnTemp(state.kiln.coreTemp);
+    state.kiln.driftPenaltyAccum = 0;
+    state.stability = Math.max(state.stability, 85);
+    state.temperature = clamp(state.temperature, state.targetMin - 40, state.targetMax);
+    evaluateKilnColorMatch(false);
+    showKilnFeedback(`LEVEL ${nextLevel} UNLOCKED · ${state.kiln.name}`, '#ffe066', 2.2);
+
+    hideVictoryModal();
+    updateControlLabels();
+    syncDomHud(true);
+    canvas.focus();
+    audio.playChime(587.33, 0.22, 0.08);
+  }
+
   function advanceKilnZone() {
     const k = state.kiln;
     k.zonesCompleted += 1;
@@ -1750,36 +1896,29 @@
       });
     }
 
-    // Advance level every ZONES_PER_LEVEL regulated zones
-    const newLevel = 1 + Math.floor(k.zonesCompleted / ZONES_PER_LEVEL);
-    const leveledUp = newLevel > state.level;
-    if (leveledUp) {
-      state.level = newLevel;
-      state.score += 100;
-      state.physics = createPhysicsState(newLevel);
-      state.tutorial.active = false;
-      state.tutorial.completed = true;
-    } else if (state.level === 1 && k.zonesCompleted === 1) {
-      state.tutorial.step = 4;
-      state.tutorial.stepFlash = 1;
-    }
-
-    // Pick next distinct kiln zone recipe & vent excess core pressure safely
+    // Safely vent excess core heat between zones
     if (k.coreTemp > KILN_TEMP.SAFE_HIGH - 60) {
       recordKilnTempDelta(-62, '#7dffb2');
     } else if (k.coreTemp < KILN_TEMP.SAFE_LOW + 30) {
       recordKilnTempDelta(34, '#ffe07d');
     }
     k.coreIntegrity = clamp(k.coreIntegrity + 12, 0, 100);
+
+    // Trigger Victory Screen when level quota (ZONES_PER_LEVEL) is completed!
+    if (k.zonesCompleted >= state.level * ZONES_PER_LEVEL) {
+      triggerLevelVictory(state.level);
+      return;
+    }
+
+    if (state.level === 1 && k.zonesCompleted === 1) {
+      state.tutorial.step = 4;
+      state.tutorial.stepFlash = 1;
+    }
+
+    // Pick next distinct kiln zone recipe inside the current level
     const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
     applyKilnZoneTargets(nextIdx);
-    showKilnFeedback(
-      leveledUp
-        ? `LEVEL ${state.level}! +250 · NEXT: ${k.name}`
-        : `ZONE LOCKED! +150 · NEXT: ${k.name}`,
-      '#ffe066',
-      leveledUp ? 2.4 : 2.0
-    );
+    showKilnFeedback(`ZONE LOCKED! +150 · NEXT: ${k.name}`, '#ffe066', 2.0);
     audio.playZoneComplete();
     // Re-evaluate against the new zone without triggering mismatch buzz
     evaluateKilnColorMatch(false);
@@ -1897,10 +2036,12 @@
         togglePause();
       }
     } else if (code === 'Enter' || code === 'Space') {
-      if (state.mode === MODE.MENU || state.mode === MODE.GAMEOVER) {
+      if (state.mode === MODE.VICTORY) {
+        startNextLevel();
+      } else if (state.mode === MODE.MENU || state.mode === MODE.GAMEOVER) {
         startGame();
       }
-    } else if (code === 'KeyR' && state.mode === MODE.GAMEOVER) {
+    } else if (code === 'KeyR' && (state.mode === MODE.GAMEOVER || state.mode === MODE.VICTORY)) {
       startGame();
     } else if (state.mode === MODE.PLAYING) {
       if (code === 'Digit1' || code === 'Numpad1') {
@@ -2032,6 +2173,19 @@
     canvas.focus();
   });
 
+  if (victoryUI.nextBtn) {
+    victoryUI.nextBtn.addEventListener('click', () => {
+      startNextLevel();
+    });
+  }
+
+  if (victoryUI.replayBtn) {
+    victoryUI.replayBtn.addEventListener('click', () => {
+      startGame();
+      canvas.focus();
+    });
+  }
+
   // Update simulation
   function update(dt) {
     state.time += dt;
@@ -2058,7 +2212,7 @@
       return;
     }
 
-    if (state.mode === MODE.PAUSED || state.mode === MODE.GAMEOVER) {
+    if (state.mode === MODE.PAUSED || state.mode === MODE.GAMEOVER || state.mode === MODE.VICTORY) {
       input.justPressed.clear();
       return;
     }
@@ -2239,6 +2393,9 @@
     if (state.mode === MODE.PAUSED) {
       return 'Game paused — press P or click to resume.';
     }
+    if (state.mode === MODE.VICTORY) {
+      return `Level ${state.completedLevel} complete! Click NEXT LEVEL (or press ENTER) to unlock Level ${state.completedLevel + 1}.`;
+    }
     if (state.mode === MODE.GAMEOVER) {
       return `${state.failReason || 'Shift ended'} — Press ENTER or R to restart.`;
     }
@@ -2279,7 +2436,10 @@
 
     const k = state.kiln;
     const p = state.player;
-    const zonesInLevel = k.zonesCompleted % ZONES_PER_LEVEL;
+    const zonesInLevel =
+      state.mode === MODE.VICTORY
+        ? ZONES_PER_LEVEL
+        : k.zonesCompleted % ZONES_PER_LEVEL;
 
     hud.level.textContent = String(state.level);
     hud.levelZones.textContent = `${zonesInLevel}/${ZONES_PER_LEVEL} ZONES`;
@@ -2294,9 +2454,11 @@
     const pLabel =
       state.mode === MODE.PAUSED
         ? 'PAUSED'
-        : state.mode === MODE.GAMEOVER
-          ? 'OFFLINE'
-          : statusMap[p.animState] || 'READY';
+        : state.mode === MODE.VICTORY
+          ? 'VICTORY'
+          : state.mode === MODE.GAMEOVER
+            ? 'OFFLINE'
+            : statusMap[p.animState] || 'READY';
     hud.playerStatus.textContent = pLabel;
     hud.playerDot.className = 'status-dot';
     if (p.animState === 'pump') {
@@ -2334,9 +2496,10 @@
     hud.stability.textContent = `CORE STAB ${Math.round(k.coreIntegrity)}%`;
 
     // Progress toward next Level (combines completed zones in level + active zone regulation)
-    const overallPct = Math.round(
-      clamp(((zonesInLevel + k.regulation / 100) / ZONES_PER_LEVEL) * 100, 0, 100)
-    );
+    const overallPct =
+      state.mode === MODE.VICTORY
+        ? 100
+        : Math.round(clamp(((zonesInLevel + k.regulation / 100) / ZONES_PER_LEVEL) * 100, 0, 100));
     hud.progressPct.textContent = `${overallPct}%`;
     hud.progressFill.style.width = `${overallPct}%`;
     hud.progressFill.className =
@@ -2348,7 +2511,7 @@
     hud.objectiveBar.className = 'objective-bar';
     if (state.mode === MODE.PLAYING && k.tempState === 'CRITICAL') {
       hud.objectiveBar.classList.add('is-critical');
-    } else if (state.mode === MODE.PLAYING && k.matchStatus === 'matched') {
+    } else if (state.mode === MODE.VICTORY || (state.mode === MODE.PLAYING && k.matchStatus === 'matched')) {
       hud.objectiveBar.classList.add('is-matched');
     }
   }
