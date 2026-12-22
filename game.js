@@ -457,13 +457,13 @@
   const SWATCH_RADIUS = 6.8;
   const SWATCH_SPACING = 17;
 
-  // Phase 5: Kiln Zone recipes requiring specific two-node filament color combinations
+  // Phase 5 & 11: Kiln Zone recipes (Level 1 uses first 2; Level 2+ requires full 4-node sequence A→B→C→D)
   const KILN_ZONES = [
-    { name: 'TEMPER', reqA: 0, reqB: 0, minTemp: 740, maxTemp: 1020 }, // Amber + Amber
-    { name: 'ANNEAL', reqA: 2, reqB: 3, minTemp: 800, maxTemp: 1080 }, // Cobalt + Verdant
-    { name: 'FORGE', reqA: 1, reqB: 0, minTemp: 880, maxTemp: 1160 },  // Crimson + Amber
-    { name: 'QUENCH', reqA: 3, reqB: 2, minTemp: 680, maxTemp: 960 },  // Verdant + Cobalt
-    { name: 'SCORCH', reqA: 1, reqB: 1, minTemp: 920, maxTemp: 1180 }, // Crimson + Crimson
+    { name: 'TEMPER', reqA: 0, reqB: 0, seq: [0, 0, 2, 3], minTemp: 740, maxTemp: 1020 },
+    { name: 'ANNEAL', reqA: 2, reqB: 3, seq: [2, 3, 0, 1], minTemp: 800, maxTemp: 1080 },
+    { name: 'FORGE', reqA: 1, reqB: 0, seq: [1, 0, 1, 2], minTemp: 880, maxTemp: 1160 },
+    { name: 'QUENCH', reqA: 3, reqB: 2, seq: [3, 2, 3, 0], minTemp: 680, maxTemp: 960 },
+    { name: 'SCORCH', reqA: 1, reqB: 1, seq: [1, 1, 0, 3], minTemp: 920, maxTemp: 1180 },
   ];
 
   // Phase 6: Kiln Core Temperature thresholds & fragile core melting limit (°C)
@@ -490,12 +490,13 @@
 
   function createPhysicsState(level = 1) {
     const isLevel1 = level === 1;
+    const draftStrength = isLevel1 ? 0 : Math.min(28, 12 + (level - 2) * 6);
     return {
       gravityScale: isLevel1 ? LEVEL_1_CONFIG.gravityScale : 1.0,
       gravityLabel: 'NORMAL (1.0×)',
-      charcoalDrafts: isLevel1 ? LEVEL_1_CONFIG.charcoalDrafts : false,
-      draftWindX: 0,
-      draftLabel: 'OFF',
+      charcoalDrafts: !isLevel1,
+      draftWindX: draftStrength,
+      draftLabel: isLevel1 ? 'OFF' : 'LIGHT',
     };
   }
 
@@ -517,12 +518,16 @@
       name: z.name,
       reqA: z.reqA,
       reqB: z.reqB,
+      reqSeq: z.seq.slice(0, 2),
       regulation: 0, // 0..100 progress toward regulating current kiln zone
       zonesCompleted: 0,
       matchStatus: 'wrong', // 'matched' | 'partial' | 'wrong'
+      nodeMatches: [false, false, false, false],
+      matchedCount: 0,
       nodeAMatch: false,
       nodeBMatch: false,
       isSwapped: false,
+      isOrderWrong: false,
       matchFlash: 0,
       mismatchFlash: 0,
       buzzTimer: 0,
@@ -544,8 +549,78 @@
     };
   }
 
-  function createPyrometerState() {
+  function createPyrometerState(nodeCount = 2) {
+    const isQuad = nodeCount >= 4;
+    if (isQuad) {
+      return {
+        nodeCount: 4,
+        activeNode: 0,
+        hoveredNode: -1,
+        hoveredSwatch: null,
+        resonance: false,
+        resonancePulse: 0,
+        nodes: [
+          {
+            id: 'A',
+            keyHint: '1',
+            x: 112,
+            y: 278,
+            trayX: 90,
+            trayY: 326,
+            trayW: 114,
+            trayH: 25,
+            swatchStartX: 138,
+            swatchY: 338.5,
+            colorIndex: 0,
+            pulse: 0,
+          },
+          {
+            id: 'B',
+            keyHint: '2',
+            x: 177,
+            y: 278,
+            trayX: 216,
+            trayY: 326,
+            trayW: 114,
+            trayH: 25,
+            swatchStartX: 264,
+            swatchY: 338.5,
+            colorIndex: 2,
+            pulse: 0,
+          },
+          {
+            id: 'C',
+            keyHint: '3',
+            x: 243,
+            y: 278,
+            trayX: 90,
+            trayY: 355,
+            trayW: 114,
+            trayH: 25,
+            swatchStartX: 138,
+            swatchY: 367.5,
+            colorIndex: 1,
+            pulse: 0,
+          },
+          {
+            id: 'D',
+            keyHint: '4',
+            x: 308,
+            y: 278,
+            trayX: 216,
+            trayY: 355,
+            trayW: 114,
+            trayH: 25,
+            swatchStartX: 264,
+            swatchY: 367.5,
+            colorIndex: 3,
+            pulse: 0,
+          },
+        ],
+      };
+    }
     return {
+      nodeCount: 2,
       activeNode: 0, // 0 = Node A, 1 = Node B
       hoveredNode: -1,
       hoveredSwatch: null, // { nodeIndex, colorIndex }
@@ -1648,10 +1723,12 @@
 
   function applyKilnZoneTargets(zoneIndex) {
     const z = KILN_ZONES[zoneIndex % KILN_ZONES.length];
+    const count = state.pyrometer ? state.pyrometer.nodeCount : 2;
     state.kiln.zoneIndex = zoneIndex % KILN_ZONES.length;
     state.kiln.name = z.name;
     state.kiln.reqA = z.reqA;
     state.kiln.reqB = z.reqB;
+    state.kiln.reqSeq = z.seq.slice(0, count);
     state.targetMin = z.minTemp;
     state.targetMax = z.maxTemp;
   }
@@ -1685,58 +1762,86 @@
 
   function evaluateKilnColorMatch(triggerEffects = true) {
     const k = state.kiln;
-    const nodeA = state.pyrometer.nodes[0];
-    const nodeB = state.pyrometer.nodes[1];
+    const nodes = state.pyrometer.nodes;
+    const count = state.pyrometer.nodeCount;
+    const req = k.reqSeq && k.reqSeq.length === count ? k.reqSeq : KILN_ZONES[k.zoneIndex].seq.slice(0, count);
     const prevStatus = k.matchStatus;
 
-    const aOk = nodeA.colorIndex === k.reqA;
-    const bOk = nodeB.colorIndex === k.reqB;
-    const swapped = !aOk && !bOk && nodeA.colorIndex === k.reqB && nodeB.colorIndex === k.reqA;
+    let matchedCount = 0;
+    for (let i = 0; i < count; i++) {
+      const ok = nodes[i].colorIndex === req[i];
+      k.nodeMatches[i] = ok;
+      if (ok) matchedCount += 1;
+    }
+    k.matchedCount = matchedCount;
+    k.nodeAMatch = Boolean(k.nodeMatches[0]);
+    k.nodeBMatch = Boolean(k.nodeMatches[1]);
 
-    k.nodeAMatch = aOk;
-    k.nodeBMatch = bOk;
-    k.isSwapped = swapped;
+    // Check if player selected the right colors in the wrong order
+    const actualSorted = nodes.slice(0, count).map((n) => n.colorIndex).sort().join(',');
+    const reqSorted = req.slice().sort().join(',');
+    const allMatched = matchedCount === count;
+    const orderWrong = !allMatched && actualSorted === reqSorted;
+    k.isOrderWrong = orderWrong;
+    k.isSwapped =
+      count === 2
+        ? orderWrong
+        : orderWrong;
 
-    if (aOk && bOk) {
+    if (allMatched) {
       k.matchStatus = 'matched';
       state.pyrometer.resonance = true;
       if (triggerEffects && prevStatus !== 'matched') {
         k.matchFlash = 1;
         state.pyrometer.resonancePulse = 1;
-        spawnNodeSparks(nodeA, FILAMENT_COLORS[nodeA.colorIndex]);
-        spawnNodeSparks(nodeB, FILAMENT_COLORS[nodeB.colorIndex]);
-        // Phase 6: Correct match stabilizes fragile core temperature toward SAFE_MID
+        for (let i = 0; i < count; i++) {
+          spawnNodeSparks(nodes[i], FILAMENT_COLORS[nodes[i].colorIndex]);
+        }
         if (k.coreTemp > KILN_TEMP.SAFE_HIGH) {
-          recordKilnTempDelta(-48, '#7dffb2');
-          showKilnFeedback('MATCHED · CORE COOLING -48°C', '#7dffb2', 1.65);
+          recordKilnTempDelta(-52, '#7dffb2');
+          showKilnFeedback('SEQUENCE LOCKED · COOLING -52°C', '#7dffb2', 1.65);
         } else if (k.coreTemp < KILN_TEMP.SAFE_LOW) {
           recordKilnTempDelta(32, '#ffd87a');
-          showKilnFeedback('MATCHED · CORE WARMING +32°C', '#7dffb2', 1.65);
+          showKilnFeedback('SEQUENCE LOCKED · WARMING +32°C', '#7dffb2', 1.65);
         } else {
-          recordKilnTempDelta(-16, '#7dffb2');
-          showKilnFeedback('MATCHED · CORE STABILIZED', '#7dffb2', 1.6);
+          recordKilnTempDelta(-18, '#7dffb2');
+          showKilnFeedback(
+            count === 4 ? '4-NODE SEQUENCE LOCKED!' : 'MATCHED · CORE STABILIZED',
+            '#7dffb2',
+            1.6
+          );
         }
         audio.playMatchSound(true);
       }
-    } else if (swapped) {
+    } else if (orderWrong) {
       k.matchStatus = 'partial';
       state.pyrometer.resonance = false;
       if (triggerEffects) {
-        k.mismatchFlash = 0.65;
-        k.buzzTimer = 0.28;
-        recordKilnTempDelta(26, '#ffd166');
-        showKilnFeedback('SWAPPED · +26°C SURGE', '#ffd166', 1.35);
+        k.mismatchFlash = 0.72;
+        k.buzzTimer = 0.3;
+        const surge = count === 4 ? 34 : 26;
+        recordKilnTempDelta(surge, '#ffd166');
+        showKilnFeedback(
+          count === 4 ? `WRONG ORDER · +${surge}°C` : `SWAPPED · +${surge}°C SURGE`,
+          '#ffd166',
+          1.4
+        );
         audio.playMatchSound(false);
       }
-    } else if (aOk || bOk) {
+    } else if (matchedCount > 0) {
       k.matchStatus = 'partial';
       state.pyrometer.resonance = false;
       if (triggerEffects) {
-        k.mismatchFlash = 0.45;
+        k.mismatchFlash = 0.48;
         k.buzzTimer = 0.18;
-        recordKilnTempDelta(14, '#ffca6e');
+        const surge = count === 4 ? 20 : 14;
+        recordKilnTempDelta(surge, '#ffca6e');
         showKilnFeedback(
-          aOk ? 'A OK · B OFF (+14°C)' : 'B OK · A OFF (+14°C)',
+          count === 4
+            ? `${matchedCount}/${count} NODES OK (+${surge}°C)`
+            : k.nodeAMatch
+              ? `A OK · B OFF (+${surge}°C)`
+              : `B OK · A OFF (+${surge}°C)`,
           '#ffca6e',
           1.25
         );
@@ -1748,12 +1853,13 @@
         k.mismatchFlash = 1;
         k.buzzTimer = 0.42;
         const warnCol = { glow: '#ff6b57' };
-        spawnNodeSparks(nodeA, warnCol);
-        spawnNodeSparks(nodeB, warnCol);
-        // Phase 6: Wrong color match causes a dangerous thermal surge toward MELT
-        recordKilnTempDelta(58, '#ff5c48');
-        state.screenShake = Math.min(7, state.screenShake + 2.8);
-        showKilnFeedback('MISMATCH · +58°C CORE SPIKE!', '#ff6454', 1.45);
+        for (let i = 0; i < count; i++) {
+          spawnNodeSparks(nodes[i], warnCol);
+        }
+        const spike = count === 4 ? 66 : 58;
+        recordKilnTempDelta(spike, '#ff5c48');
+        state.screenShake = Math.min(7, state.screenShake + 3.0);
+        showKilnFeedback(`MISMATCH · +${spike}°C CORE SPIKE!`, '#ff6454', 1.45);
         audio.playMatchSound(false);
       }
     }
@@ -1772,8 +1878,8 @@
     victoryUI.title.textContent = `LEVEL ${clearedLevel} COMPLETE!`;
     victoryUI.message.textContent =
       clearedLevel === 1
-        ? `Outstanding work! You matched both filament nodes, regulated the kiln, and protected the fragile core. Level ${nextLevel} is now unlocked.`
-        : `Kiln mastered! All thermal zones locked with the core intact. Ready for Level ${nextLevel}?`;
+        ? `Outstanding work! Level ${nextLevel} is now unlocked with a 4-node sequence pyrometer challenge.`
+        : `Kiln mastered! All 4-node thermal sequences locked with the core intact. Ready for Level ${nextLevel}?`;
     victoryUI.score.textContent = String(Math.floor(state.score)).padStart(4, '0');
     victoryUI.best.textContent = String(Math.floor(state.highScore)).padStart(4, '0');
     victoryUI.zones.textContent = String(state.kiln.zonesCompleted);
@@ -1858,8 +1964,26 @@
     state.kiln.driftPenaltyAccum = 0;
     state.stability = Math.max(state.stability, 85);
     state.temperature = clamp(state.temperature, state.targetMin - 40, state.targetMax);
+    // Prepare next level's pyrometer node count (Level 1 = 2 nodes, Level 2+ = 4-node sequence!)
+    const nextNodeCount = nextLevel >= 2 ? 4 : 2;
+    state.pyrometer = createPyrometerState(nextNodeCount);
+    const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
+    applyKilnZoneTargets(nextIdx);
+    // Ensure players always start a 4-node zone with an active puzzle to solve
+    if (nextNodeCount === 4) {
+      state.pyrometer.nodes[0].colorIndex = state.kiln.reqSeq[0];
+      state.pyrometer.nodes[1].colorIndex = (state.kiln.reqSeq[1] + 1) % FILAMENT_COLORS.length;
+      state.pyrometer.nodes[2].colorIndex = (state.kiln.reqSeq[2] + 2) % FILAMENT_COLORS.length;
+      state.pyrometer.nodes[3].colorIndex = (state.kiln.reqSeq[3] + 1) % FILAMENT_COLORS.length;
+    }
     evaluateKilnColorMatch(false);
-    showKilnFeedback(`LEVEL ${nextLevel} UNLOCKED · ${state.kiln.name}`, '#ffe066', 2.2);
+    showKilnFeedback(
+      nextNodeCount === 4
+        ? `LEVEL ${nextLevel} · 4-NODE SEQUENCE ACTIVE`
+        : `LEVEL ${nextLevel} UNLOCKED · ${state.kiln.name}`,
+      '#ffe066',
+      2.4
+    );
 
     hideVictoryModal();
     updateControlLabels();
@@ -1873,14 +1997,15 @@
     k.zonesCompleted += 1;
     k.regulation = 0;
     k.zoneCompleteFlash = 1;
-    state.score += 150;
+    state.score += state.pyrometer.nodeCount === 4 ? 250 : 150;
     state.stability = clamp(state.stability + 16, 0, 100);
     state.screenShake = Math.min(8, state.screenShake + 4.5);
 
-    // Burst golden sparks at both hearth nodes and kiln mouth
+    // Burst golden sparks at active hearth nodes and kiln mouth
     const gold = { glow: '#ffe07d' };
-    spawnNodeSparks(state.pyrometer.nodes[0], gold);
-    spawnNodeSparks(state.pyrometer.nodes[1], gold);
+    for (let i = 0; i < state.pyrometer.nodeCount; i++) {
+      spawnNodeSparks(state.pyrometer.nodes[i], gold);
+    }
     for (let i = 0; i < 16; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 45 + Math.random() * 95;
@@ -1952,26 +2077,32 @@
   }
 
   function hitTestPyrometer(px, py) {
-    // 1. Direct color swatch orbs in hearth-slab tray
-    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+    const count = state.pyrometer.nodeCount || 2;
+    const isQuad = count === 4;
+    const orbR = isQuad ? 6.0 : SWATCH_RADIUS;
+    const orbGap = isQuad ? 16.5 : SWATCH_SPACING;
+    const hitR = isQuad ? 19 : PYRO_NODE_RADIUS;
+
+    // 1. Direct color swatch orbs in hearth-slab tray(s)
+    for (let ni = 0; ni < count; ni++) {
       const node = state.pyrometer.nodes[ni];
       for (let ci = 0; ci < FILAMENT_COLORS.length; ci++) {
-        const sx = node.swatchStartX + ci * SWATCH_SPACING;
+        const sx = node.swatchStartX + ci * orbGap;
         const sy = node.swatchY;
-        if (Math.hypot(px - sx, py - sy) <= SWATCH_RADIUS + 3.5) {
+        if (Math.hypot(px - sx, py - sy) <= orbR + 3.5) {
           return { type: 'swatch', nodeIndex: ni, colorIndex: ci };
         }
       }
     }
     // 2. Filament node housings inside cinder hearth
-    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+    for (let ni = 0; ni < count; ni++) {
       const node = state.pyrometer.nodes[ni];
-      if (Math.hypot(px - node.x, py - node.y) <= PYRO_NODE_RADIUS + 4) {
+      if (Math.hypot(px - node.x, py - node.y) <= hitR + 4) {
         return { type: 'node', nodeIndex: ni };
       }
     }
-    // 3. Clicking anywhere on either hearth-slab tray focuses & cycles that node
-    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+    // 3. Clicking anywhere on a hearth-slab tray focuses & cycles that node
+    for (let ni = 0; ni < count; ni++) {
       const node = state.pyrometer.nodes[ni];
       if (
         px >= node.trayX &&
@@ -2048,12 +2179,16 @@
         cycleFilamentNode(0);
       } else if (code === 'Digit2' || code === 'Numpad2') {
         cycleFilamentNode(1);
+      } else if ((code === 'Digit3' || code === 'Numpad3' || code === 'KeyG') && state.pyrometer.nodeCount >= 3) {
+        cycleFilamentNode(2);
+      } else if ((code === 'Digit4' || code === 'Numpad4' || code === 'KeyV') && state.pyrometer.nodeCount >= 4) {
+        cycleFilamentNode(3);
       } else if (code === 'Tab') {
-        state.pyrometer.activeNode = state.pyrometer.activeNode === 0 ? 1 : 0;
+        state.pyrometer.activeNode = (state.pyrometer.activeNode + 1) % state.pyrometer.nodeCount;
         const active = state.pyrometer.nodes[state.pyrometer.activeNode];
         active.pulse = Math.max(active.pulse, 0.55);
         audio.unlock();
-        audio.playChime(392 + state.pyrometer.activeNode * 88, 0.08, 0.04);
+        audio.playChime(392 + state.pyrometer.activeNode * 66, 0.08, 0.04);
       } else if (code === 'KeyC') {
         cycleFilamentNode(state.pyrometer.activeNode);
       } else if (code === 'KeyQ') {
@@ -2242,10 +2377,11 @@
     // 3. Forge Temperature, Kiln Zone Color Regulation & Pyrometer Scoring Logic
     const k = state.kiln;
     const isLevel1 = state.level === 1;
+    const difficultyScale = isLevel1 ? 1 : Math.min(1.65, 1 + (state.level - 1) * 0.16);
     const isMatched = k.matchStatus === 'matched';
     const coolingBase =
       (52 + (state.temperature - TEMP_MIN) * 0.055) *
-      (isLevel1 ? LEVEL_1_CONFIG.furnaceCoolingScale : 1);
+      (isLevel1 ? LEVEL_1_CONFIG.furnaceCoolingScale : 1 + Math.min(0.32, (state.level - 1) * 0.1));
     state.temperature = clamp(state.temperature - coolingBase * dt, TEMP_MIN, TEMP_MAX);
 
     const wasOptimal = state.inOptimalZone;
@@ -2284,7 +2420,7 @@
           audio.playChime(587, 0.14, 0.05);
         }
         k.regulation = clamp(k.regulation + dt * 22 * regScale, 0, 100);
-        state.score += dt * 36;
+        state.score += dt * (state.pyrometer.nodeCount === 4 ? 48 : 36);
         state.stability = clamp(state.stability + dt * 6.5, 0, 100);
       } else {
         // Still regulates steadily outside optimal band so color matching always feels rewarding
@@ -2343,13 +2479,16 @@
           k.coreTemp = Math.min(target, k.coreTemp + pullRate * dt);
         }
       } else if (k.matchStatus === 'wrong') {
-        // Unregulated wrong combination pushes core rapidly upward toward MELT (gentler in Level 1)
-        const heatRate = (42 + furnaceHeatBias) * (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : 1);
+        // Unregulated wrong combination pushes core rapidly upward toward MELT (scaled by level)
+        const heatRate =
+          (42 + furnaceHeatBias) *
+          (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : difficultyScale);
         k.coreTemp = clamp(k.coreTemp + heatRate * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
       } else {
-        // Partial / swapped combination creeps upward dangerously (gentler in Level 1)
+        // Partial / wrong-order combination creeps upward dangerously (scaled by level)
         const partialRate =
-          (18 + furnaceHeatBias * 0.6) * (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : 1);
+          (18 + furnaceHeatBias * 0.6) *
+          (isLevel1 ? LEVEL_1_CONFIG.coreHeatRateScale : difficultyScale);
         k.coreTemp = clamp(k.coreTemp + partialRate * dt, KILN_TEMP.MIN, KILN_TEMP.MELT);
       }
 
@@ -2400,7 +2539,20 @@
       return `${state.failReason || 'Shift ended'} — Press ENTER or R to restart.`;
     }
     if (k.tempState === 'CRITICAL') {
-      return `CRITICAL! Core at ${Math.round(k.coreTemp)}°C (melt ${KILN_TEMP.MELT}°C) — Match A:${reqA} + B:${reqB} NOW to cool it!`;
+      const seqLabel = (k.reqSeq || [k.reqA, k.reqB])
+        .map((ci, idx) => `${['A', 'B', 'C', 'D'][idx]}:${FILAMENT_COLORS[ci].name}`)
+        .join(' → ');
+      return `CRITICAL! Core at ${Math.round(k.coreTemp)}°C (melt ${KILN_TEMP.MELT}°C) — Match ${seqLabel} NOW!`;
+    }
+    if (state.pyrometer.nodeCount === 4 && k.matchStatus !== 'matched') {
+      const seqText = (k.reqSeq || []).map((ci) => FILAMENT_COLORS[ci].name[0]).join('→');
+      const fullSeq = (k.reqSeq || [])
+        .map((ci, idx) => `${['A', 'B', 'C', 'D'][idx]}:${FILAMENT_COLORS[ci].name}`)
+        .join(' → ');
+      if (k.isOrderWrong) {
+        return `Right colors, wrong order! Match sequence ${fullSeq} (keys 1–4 or click orbs).`;
+      }
+      return `LVL ${state.level} · Match 4-node sequence ${fullSeq} [${seqText}] (${k.matchedCount}/4 OK) to protect the core.`;
     }
     if (state.level === 1 && state.tutorial.active && !state.tutorial.completed) {
       if (state.tutorial.step === 1) {
@@ -3411,15 +3563,26 @@
       { x: cx + 45, on: state.inOptimalZone || state.pyrometer.resonance, color: state.pyrometer.resonance ? nodeACol.glow : '#ffd859', dim: '#382d16' },
       { x: cx + 68, on: isCritical && alarmPulse, color: '#ff4830', dim: '#381915' },
     ];
-    // Mini dual filament sync indicator dots flanking the nameplate
-    g.fillStyle = nodeACol.hex;
-    g.beginPath();
-    g.arc(cx + 12, cy + 21.5, 2.5, 0, Math.PI * 2);
-    g.fill();
-    g.fillStyle = nodeBCol.hex;
-    g.beginPath();
-    g.arc(cx + cw - 12, cy + 21.5, 2.5, 0, Math.PI * 2);
-    g.fill();
+    // Mini filament sync indicator dots flanking the nameplate (2 on Level 1, 4 on Level 2+)
+    const cabCount = state.pyrometer.nodeCount || 2;
+    if (cabCount === 4) {
+      const dotXs = [cx + 9, cx + 15, cx + cw - 15, cx + cw - 9];
+      for (let i = 0; i < 4; i++) {
+        g.fillStyle = FILAMENT_COLORS[state.pyrometer.nodes[i].colorIndex].hex;
+        g.beginPath();
+        g.arc(dotXs[i], cy + 21.5, 2.0, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else {
+      g.fillStyle = nodeACol.hex;
+      g.beginPath();
+      g.arc(cx + 12, cy + 21.5, 2.5, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = nodeBCol.hex;
+      g.beginPath();
+      g.arc(cx + cw - 12, cy + 21.5, 2.5, 0, Math.PI * 2);
+      g.fill();
+    }
     for (const lamp of lamps) {
       g.fillStyle = lamp.on ? lamp.color : lamp.dim;
       g.beginPath();
@@ -3580,24 +3743,28 @@
   function drawCinderHearthNodes(g, heatNorm, glowPower) {
     const py = state.pyrometer;
     const k = state.kiln;
-    const nodeA = py.nodes[0];
-    const nodeB = py.nodes[1];
-    const colA = FILAMENT_COLORS[nodeA.colorIndex];
-    const colB = FILAMENT_COLORS[nodeB.colorIndex];
+    const count = py.nodeCount || 2;
+    const isQuad = count === 4;
+    const nodes = py.nodes;
     const isMatched = k.matchStatus === 'matched';
     const isWrong = k.matchStatus === 'wrong';
     const isPartial = k.matchStatus === 'partial';
     const buzzX = k.buzzTimer > 0 ? Math.sin(state.time * 58) * (k.buzzTimer * 8.5) : 0;
+    const casingR = isQuad ? 14.5 : 18;
+    const lensR = isQuad ? 11.4 : 14.5;
+    const hitR = isQuad ? 19 : PYRO_NODE_RADIUS;
+    const orbR = isQuad ? 6.0 : SWATCH_RADIUS;
+    const orbGap = isQuad ? 16.5 : SWATCH_SPACING;
 
-    // 1. Color-tinted spectral wash on firebox masonry near each node
+    // 1. Color-tinted spectral wash on firebox masonry near each active node
     g.save();
     g.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 2; i++) {
-      const n = py.nodes[i];
-      const col = i === 0 ? colA : colB;
-      const rad = 46 + n.pulse * 18 + (isMatched ? 14 : 0);
+    for (let i = 0; i < count; i++) {
+      const n = nodes[i];
+      const col = FILAMENT_COLORS[n.colorIndex];
+      const rad = (isQuad ? 36 : 46) + n.pulse * 16 + (isMatched ? 12 : 0);
       const wash = g.createRadialGradient(n.x, n.y, 4, n.x, n.y, rad);
-      wash.addColorStop(0, `rgba(${col.rgb}, ${0.38 + n.pulse * 0.25 + k.matchFlash * 0.25})`);
+      wash.addColorStop(0, `rgba(${col.rgb}, ${0.36 + n.pulse * 0.24 + k.matchFlash * 0.22})`);
       wash.addColorStop(1, `rgba(${col.rgb}, 0)`);
       g.fillStyle = wash;
       g.beginPath();
@@ -3605,65 +3772,70 @@
       g.fill();
     }
 
-    // 2. Optical filament arc / comparison bridge reacting to CORRECT vs INCORRECT match
-    if (isMatched) {
-      const bridgeGrad = g.createLinearGradient(nodeA.x, nodeA.y, nodeB.x, nodeB.y);
-      bridgeGrad.addColorStop(0, colA.hex);
-      bridgeGrad.addColorStop(0.5, '#a8ffd0');
-      bridgeGrad.addColorStop(1, colB.hex);
-      const wave1 = Math.sin(state.time * 13) * 6;
-      const wave2 = Math.cos(state.time * 10) * 5;
+    // 2. Optical sequence filament arcs linking consecutive nodes (A→B or A→B→C→D)
+    for (let i = 0; i < count - 1; i++) {
+      const na = nodes[i];
+      const nb = nodes[i + 1];
+      const ca = FILAMENT_COLORS[na.colorIndex];
+      const cb = FILAMENT_COLORS[nb.colorIndex];
+      const segOk = k.nodeMatches[i] && k.nodeMatches[i + 1];
 
-      g.strokeStyle = bridgeGrad;
-      g.globalAlpha = 0.92;
-      g.lineWidth = 3.4;
-      g.beginPath();
-      g.moveTo(nodeA.x, nodeA.y);
-      g.bezierCurveTo(nodeA.x + 28, nodeA.y - 16 + wave1, nodeB.x - 28, nodeB.y - 16 - wave2, nodeB.x, nodeB.y);
-      g.stroke();
+      if (isMatched) {
+        const bg = g.createLinearGradient(na.x, na.y, nb.x, nb.y);
+        bg.addColorStop(0, ca.hex);
+        bg.addColorStop(0.5, '#a8ffd0');
+        bg.addColorStop(1, cb.hex);
+        const wv = Math.sin(state.time * 13 + i * 1.4) * (isQuad ? 4.5 : 6);
+        g.strokeStyle = bg;
+        g.globalAlpha = 0.92;
+        g.lineWidth = isQuad ? 2.6 : 3.4;
+        g.beginPath();
+        g.moveTo(na.x, na.y);
+        g.quadraticCurveTo((na.x + nb.x) * 0.5, na.y - 12 + wv, nb.x, nb.y);
+        g.stroke();
 
-      g.globalAlpha = 0.68 + k.matchFlash * 0.3;
-      g.lineWidth = 2.0;
-      g.beginPath();
-      g.moveTo(nodeA.x, nodeA.y);
-      g.bezierCurveTo(nodeA.x + 28, nodeA.y + 14 - wave1, nodeB.x - 28, nodeB.y + 14 + wave2, nodeB.x, nodeB.y);
-      g.stroke();
-    } else if (isWrong && state.mode === MODE.PLAYING) {
-      // Jagged unstable crimson mismatch spark arc between nodes
-      g.strokeStyle = `rgba(255, 76, 60, ${0.55 + Math.sin(state.time * 32) * 0.35 + k.mismatchFlash * 0.25})`;
-      g.lineWidth = 2.2;
-      g.beginPath();
-      g.moveTo(nodeA.x + buzzX, nodeA.y);
-      const segs = 6;
-      for (let s = 1; s < segs; s++) {
-        const t = s / segs;
-        const jx = lerp(nodeA.x, nodeB.x, t) + buzzX;
-        const jy = lerp(nodeA.y, nodeB.y, t) + Math.sin(state.time * 42 + s * 2.9) * 11;
-        g.lineTo(jx, jy);
+        g.globalAlpha = 0.65 + k.matchFlash * 0.3;
+        g.lineWidth = isQuad ? 1.6 : 2.0;
+        g.beginPath();
+        g.moveTo(na.x, na.y);
+        g.quadraticCurveTo((na.x + nb.x) * 0.5, na.y + 12 - wv, nb.x, nb.y);
+        g.stroke();
+      } else if (isWrong && state.mode === MODE.PLAYING) {
+        g.strokeStyle = `rgba(255, 76, 60, ${0.55 + Math.sin(state.time * 32 + i) * 0.35 + k.mismatchFlash * 0.25})`;
+        g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(na.x + buzzX, na.y);
+        for (let s = 1; s < 5; s++) {
+          const t = s / 5;
+          g.lineTo(
+            lerp(na.x, nb.x, t) + buzzX,
+            lerp(na.y, nb.y, t) + Math.sin(state.time * 42 + s * 2.7 + i) * 9
+          );
+        }
+        g.lineTo(nb.x + buzzX, nb.y);
+        g.stroke();
+      } else {
+        const bg = g.createLinearGradient(na.x, na.y, nb.x, nb.y);
+        bg.addColorStop(0, ca.hex);
+        bg.addColorStop(0.5, segOk ? '#9effc8' : isPartial ? '#ffd166' : '#ffe8c2');
+        bg.addColorStop(1, cb.hex);
+        const wv = Math.sin(state.time * 6 + i) * 2.5;
+        g.strokeStyle = bg;
+        g.globalAlpha = segOk ? 0.72 : 0.44 + glowPower * 0.16;
+        g.lineWidth = segOk ? 2.4 : 1.7;
+        g.beginPath();
+        g.moveTo(na.x + buzzX * 0.4, na.y);
+        g.quadraticCurveTo((na.x + nb.x) * 0.5, na.y - 9 + wv, nb.x + buzzX * 0.4, nb.y);
+        g.stroke();
       }
-      g.lineTo(nodeB.x + buzzX, nodeB.y);
-      g.stroke();
-    } else {
-      const bridgeGrad = g.createLinearGradient(nodeA.x, nodeA.y, nodeB.x, nodeB.y);
-      bridgeGrad.addColorStop(0, colA.hex);
-      bridgeGrad.addColorStop(0.5, isPartial ? '#ffd166' : '#ffe8c2');
-      bridgeGrad.addColorStop(1, colB.hex);
-      const wave = Math.sin(state.time * 6) * 3;
-      g.strokeStyle = bridgeGrad;
-      g.globalAlpha = 0.45 + glowPower * 0.18;
-      g.lineWidth = 1.9;
-      g.beginPath();
-      g.moveTo(nodeA.x + buzzX * 0.4, nodeA.y);
-      g.bezierCurveTo(nodeA.x + 28, nodeA.y - 12 + wave, nodeB.x - 28, nodeB.y - 12 - wave, nodeB.x + buzzX * 0.4, nodeB.y);
-      g.stroke();
     }
     g.restore();
 
-    // 3. Riveted brass/ceramic filament node housings inside the cinder hearth
-    for (let i = 0; i < 2; i++) {
-      const n = py.nodes[i];
-      const col = i === 0 ? colA : colB;
-      const nodeCorrect = i === 0 ? k.nodeAMatch : k.nodeBMatch;
+    // 3. Riveted brass/ceramic filament node housings
+    for (let i = 0; i < count; i++) {
+      const n = nodes[i];
+      const col = FILAMENT_COLORS[n.colorIndex];
+      const nodeCorrect = Boolean(k.nodeMatches[i]);
       const isActive = py.activeNode === i;
       const isHovered = py.hoveredNode === i;
       const pulseScale = 1 + n.pulse * 0.12;
@@ -3672,14 +3844,20 @@
       g.save();
       g.translate(n.x + nodeOffset, n.y);
 
-      // Steel wall bracket arm anchoring node to firebox pier
-      const armDir = i === 0 ? -1 : 1;
-      g.fillStyle = '#2c2625';
-      g.fillRect(armDir === -1 ? -26 : 6, -4, 20, 8);
-      g.fillStyle = '#60534b';
-      g.beginPath();
-      g.arc(armDir * 20, 0, 1.8, 0, Math.PI * 2);
-      g.fill();
+      // Wall bracket bar
+      if (!isQuad) {
+        const armDir = i === 0 ? -1 : 1;
+        g.fillStyle = '#2c2625';
+        g.fillRect(armDir === -1 ? -26 : 6, -4, 20, 8);
+        g.fillStyle = '#60534b';
+        g.beginPath();
+        g.arc(armDir * 20, 0, 1.8, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        // Horizontal conduit mounting bar behind 4-node rack
+        g.fillStyle = '#241f1e';
+        g.fillRect(-30, -3.5, 60, 7);
+      }
 
       // Match / mismatch outer feedback ring
       if (state.mode === MODE.PLAYING) {
@@ -3687,13 +3865,13 @@
           g.strokeStyle = '#62f0a0';
           g.lineWidth = 2.0;
           g.beginPath();
-          g.arc(0, 0, 21.5, 0, Math.PI * 2);
+          g.arc(0, 0, casingR + 3.2, 0, Math.PI * 2);
           g.stroke();
         } else if (k.mismatchFlash > 0.08 || isWrong) {
           g.strokeStyle = `rgba(255, 86, 68, ${0.42 + k.mismatchFlash * 0.55})`;
           g.lineWidth = 1.9;
           g.beginPath();
-          g.arc(0, 0, 21.5, 0, Math.PI * 2);
+          g.arc(0, 0, casingR + 3.2, 0, Math.PI * 2);
           g.stroke();
         }
       }
@@ -3701,10 +3879,10 @@
       // Active / hover brass targeting reticle ring
       if ((isActive && state.mode === MODE.PLAYING) || isHovered) {
         g.strokeStyle = isHovered ? '#ffffff' : col.glow;
-        g.lineWidth = isHovered ? 2.2 : 1.5;
+        g.lineWidth = isHovered ? 2.1 : 1.5;
         g.setLineDash([4, 3]);
         g.beginPath();
-        g.arc(0, 0, PYRO_NODE_RADIUS + 3 + Math.sin(state.time * 6) * 1.4, 0, Math.PI * 2);
+        g.arc(0, 0, hitR + 3 + Math.sin(state.time * 6) * 1.3, 0, Math.PI * 2);
         g.stroke();
         g.setLineDash([]);
       }
@@ -3714,47 +3892,56 @@
       // Outer riveted brass casing ring
       g.fillStyle = '#1b1513';
       g.beginPath();
-      g.arc(0, 0, 18, 0, Math.PI * 2);
+      g.arc(0, 0, casingR, 0, Math.PI * 2);
       g.fill();
-      g.strokeStyle = nodeCorrect && state.mode === MODE.PLAYING ? '#62f0a0' : isActive ? '#e3b963' : '#9c7134';
-      g.lineWidth = 2.6;
+      g.strokeStyle =
+        nodeCorrect && state.mode === MODE.PLAYING
+          ? '#62f0a0'
+          : isActive
+            ? '#e3b963'
+            : '#9c7134';
+      g.lineWidth = isQuad ? 2.2 : 2.6;
       g.stroke();
 
       // Ceramic dark glass recessed lens cavity
-      const lensGrad = g.createRadialGradient(0, 0, 2, 0, 0, 15);
+      const lensGrad = g.createRadialGradient(0, 0, 2, 0, 0, lensR + 0.5);
       lensGrad.addColorStop(0, col.glow);
       lensGrad.addColorStop(0.55, `rgba(${col.rgb}, 0.72)`);
       lensGrad.addColorStop(1, '#120d0c');
       g.fillStyle = lensGrad;
       g.beginPath();
-      g.arc(0, 0, 14.5, 0, Math.PI * 2);
+      g.arc(0, 0, lensR, 0, Math.PI * 2);
       g.fill();
 
       // Coiled glowing filament wire inside node housing
+      const fw = isQuad ? 6.2 : 8;
+      const fh = isQuad ? 4.2 : 5;
       g.strokeStyle = '#fff9e6';
-      g.lineWidth = 2.1;
+      g.lineWidth = isQuad ? 1.8 : 2.1;
       g.lineCap = 'round';
       g.beginPath();
-      g.moveTo(-8, 6);
-      g.lineTo(-4, -5);
-      g.lineTo(0, 5);
-      g.lineTo(4, -5);
-      g.lineTo(8, 6);
+      g.moveTo(-fw, fh);
+      g.lineTo(-fw * 0.5, -fh);
+      g.lineTo(0, fh * 0.9);
+      g.lineTo(fw * 0.5, -fh);
+      g.lineTo(fw, fh);
       g.stroke();
 
       // Tiny ceramic top/bottom insulator caps
       g.fillStyle = '#383230';
-      roundRectPath(g, -6, -19, 12, 4, 1.5);
+      roundRectPath(g, -5, -casingR - 1, 10, 3.5, 1.4);
       g.fill();
-      roundRectPath(g, -6, 15, 12, 4, 1.5);
+      roundRectPath(g, -5, casingR - 2.5, 10, 3.5, 1.4);
       g.fill();
 
       g.restore();
 
       // Crisp floating hotkey pill with live ✓ / × match status badge above node
+      const pillW = isQuad ? 40 : 44;
+      const pillY = n.y - (isQuad ? 33 : 39);
       g.save();
-      g.fillStyle = 'rgba(18, 12, 9, 0.9)';
-      roundRectPath(g, n.x - 22, n.y - 39, 44, 15, 4);
+      g.fillStyle = 'rgba(18, 12, 9, 0.92)';
+      roundRectPath(g, n.x - pillW * 0.5, pillY, pillW, 14.5, 4);
       g.fill();
       g.strokeStyle =
         state.mode === MODE.PLAYING
@@ -3764,24 +3951,24 @@
           : isActive || isHovered
             ? col.glow
             : 'rgba(180, 130, 56, 0.55)';
-      g.lineWidth = 1.25;
+      g.lineWidth = 1.2;
       g.stroke();
-      g.font = 'bold 8.5px "Trebuchet MS", sans-serif';
+      g.font = `bold ${isQuad ? 7.8 : 8.5}px "Trebuchet MS", sans-serif`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       const badgeMark = state.mode === MODE.PLAYING ? (nodeCorrect ? ' ✓' : ' ×') : '';
       g.fillStyle = state.mode === MODE.PLAYING ? (nodeCorrect ? '#a6ffcb' : '#ffaca0') : '#f8e6c6';
-      g.fillText(`${n.id}[${n.keyHint}]${badgeMark}`, n.x, n.y - 31.2);
+      g.fillText(`${n.id}[${n.keyHint}]${badgeMark}`, n.x, pillY + 7.5);
       g.restore();
     }
 
-    // 4. Interactive color-filament swatch trays mounted on the hearth stone apron slab
-    for (let i = 0; i < 2; i++) {
-      const n = py.nodes[i];
-      const nodeCorrect = i === 0 ? k.nodeAMatch : k.nodeBMatch;
+    // 4. Interactive color-filament swatch trays (1×2 in Level 1, 2×2 in Level 2+)
+    for (let i = 0; i < count; i++) {
+      const n = nodes[i];
+      const nodeCorrect = Boolean(k.nodeMatches[i]);
       const isActive = py.activeNode === i;
       g.save();
-      g.fillStyle = 'rgba(18, 14, 13, 0.92)';
+      g.fillStyle = 'rgba(18, 14, 13, 0.93)';
       roundRectPath(g, n.trayX, n.trayY, n.trayW, n.trayH, 5);
       g.fill();
       g.strokeStyle =
@@ -3794,16 +3981,16 @@
       g.stroke();
 
       // Node label on left end of tray
-      g.font = 'bold 9.5px "Trebuchet MS", sans-serif';
+      g.font = `bold ${isQuad ? 8.8 : 9.5}px "Trebuchet MS", sans-serif`;
       g.fillStyle = isActive ? '#ffe099' : '#b89f7c';
       g.textAlign = 'left';
       g.textBaseline = 'middle';
-      g.fillText(`${n.id}[${n.keyHint}]`, n.trayX + 8, n.swatchY + 0.5);
+      g.fillText(`${n.id}[${n.keyHint}]`, n.trayX + 7, n.swatchY + 0.5);
 
       // 4 selectable circular color swatch orbs
       for (let ci = 0; ci < FILAMENT_COLORS.length; ci++) {
         const fc = FILAMENT_COLORS[ci];
-        const sx = n.swatchStartX + ci * SWATCH_SPACING;
+        const sx = n.swatchStartX + ci * orbGap;
         const sy = n.swatchY;
         const selected = n.colorIndex === ci;
         const hovered =
@@ -3813,64 +4000,64 @@
 
         if (selected || hovered) {
           g.strokeStyle = hovered ? '#ffffff' : fc.glow;
-          g.lineWidth = hovered ? 2.2 : 1.7;
+          g.lineWidth = hovered ? 2.1 : 1.6;
           g.beginPath();
-          g.arc(sx, sy, SWATCH_RADIUS + 2.2, 0, Math.PI * 2);
+          g.arc(sx, sy, orbR + 2.0, 0, Math.PI * 2);
           g.stroke();
         }
 
         g.fillStyle = selected ? fc.glow : fc.hex;
         g.globalAlpha = selected || hovered ? 1 : 0.72;
         g.beginPath();
-        g.arc(sx, sy, SWATCH_RADIUS - 0.6, 0, Math.PI * 2);
+        g.arc(sx, sy, orbR - 0.5, 0, Math.PI * 2);
         g.fill();
         g.globalAlpha = 1;
 
-        // Crisp glass specular dot
         g.fillStyle = 'rgba(255, 255, 255, 0.55)';
         g.beginPath();
-        g.arc(sx - 2, sy - 2, 1.5, 0, Math.PI * 2);
+        g.arc(sx - 1.8, sy - 1.8, 1.4, 0, Math.PI * 2);
         g.fill();
       }
       g.restore();
     }
 
-    // 5. Center status diamond bridge link between Node A & Node B trays
+    // 5. Center status diamond bridge link (between trays on Level 1, between rows on Level 2+)
     const lx = 210;
-    const ly = 349;
+    const ly = isQuad ? 353 : 349;
     g.save();
     g.translate(lx, ly);
     g.rotate(Math.PI / 4);
     g.fillStyle = isMatched ? '#62f0a0' : isPartial ? '#f0b642' : '#8c2b24';
-    roundRectPath(g, -7, -7, 14, 14, 2);
+    roundRectPath(g, -6.5, -6.5, 13, 13, 2);
     g.fill();
     g.strokeStyle = isMatched ? '#d6ffe6' : isPartial ? '#ffe49e' : '#ff8c7a';
-    g.lineWidth = 1.6;
+    g.lineWidth = 1.5;
     g.stroke();
     g.restore();
 
-    // Status pill right between trays or floating feedback banner
+    // Floating status / sequence feedback pill right above trays
     if (state.mode === MODE.PLAYING) {
       g.save();
       g.font = 'bold 8.5px "Trebuchet MS", sans-serif';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
+      const pillTop = isQuad ? 303 : 314;
       if (k.feedbackTimer > 0.05 && k.feedbackText) {
         g.globalAlpha = Math.min(1, k.feedbackTimer * 1.4);
-        g.fillStyle = 'rgba(14, 9, 7, 0.9)';
-        roundRectPath(g, 118, 314, 184, 18, 5);
+        g.fillStyle = 'rgba(14, 9, 7, 0.92)';
+        roundRectPath(g, 110, pillTop, 200, 18, 5);
         g.fill();
         g.strokeStyle = k.feedbackColor;
         g.lineWidth = 1.2;
         g.stroke();
         g.fillStyle = k.feedbackColor;
-        g.fillText(k.feedbackText, 210, 323.5);
+        g.fillText(k.feedbackText, 210, pillTop + 9.5);
       } else if (isMatched) {
         g.fillStyle = '#7dffb2';
-        g.fillText('MATCHED · REGULATING', 210, 326);
-      } else if (k.isSwapped) {
+        g.fillText(isQuad ? '4-NODE SEQUENCE LOCKED' : 'MATCHED · REGULATING', 210, pillTop + 10);
+      } else if (k.isOrderWrong) {
         g.fillStyle = '#ffd166';
-        g.fillText('SWAP A ↔ B', 210, 326);
+        g.fillText(isQuad ? 'WRONG ORDER · A→B→C→D' : 'SWAP A ↔ B', 210, pillTop + 10);
       }
       g.restore();
     }
@@ -4716,24 +4903,39 @@
     g.textBaseline = 'bottom';
     g.fillText(`${Math.round(state.temperature)} °C`, cx, 117);
 
-    // Live twin filament color indicator gems tucked in lower corners of brass dial plate
-    const gemA = FILAMENT_COLORS[state.pyrometer.nodes[0].colorIndex];
-    const gemB = FILAMENT_COLORS[state.pyrometer.nodes[1].colorIndex];
-    g.fillStyle = gemA.hex;
-    g.beginPath();
-    g.arc(42, 108, 4.4, 0, Math.PI * 2);
-    g.fill();
-    g.strokeStyle = gemA.glow;
-    g.lineWidth = 1.1;
-    g.stroke();
+    // Live filament color indicator gems tucked neatly along lower bezel of brass dial plate
+    const gemCount = state.pyrometer.nodeCount || 2;
+    if (gemCount === 4) {
+      const gemXs = [36, 51, 177, 192];
+      for (let i = 0; i < 4; i++) {
+        const gem = FILAMENT_COLORS[state.pyrometer.nodes[i].colorIndex];
+        g.fillStyle = gem.hex;
+        g.beginPath();
+        g.arc(gemXs[i], 108, 3.8, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = state.kiln.nodeMatches[i] ? '#7dffb2' : gem.glow;
+        g.lineWidth = 1.1;
+        g.stroke();
+      }
+    } else {
+      const gemA = FILAMENT_COLORS[state.pyrometer.nodes[0].colorIndex];
+      const gemB = FILAMENT_COLORS[state.pyrometer.nodes[1].colorIndex];
+      g.fillStyle = gemA.hex;
+      g.beginPath();
+      g.arc(42, 108, 4.4, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = gemA.glow;
+      g.lineWidth = 1.1;
+      g.stroke();
 
-    g.fillStyle = gemB.hex;
-    g.beginPath();
-    g.arc(186, 108, 4.4, 0, Math.PI * 2);
-    g.fill();
-    g.strokeStyle = gemB.glow;
-    g.lineWidth = 1.1;
-    g.stroke();
+      g.fillStyle = gemB.hex;
+      g.beginPath();
+      g.arc(186, 108, 4.4, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = gemB.glow;
+      g.lineWidth = 1.1;
+      g.stroke();
+    }
 
     if (state.kiln.matchStatus === 'matched') {
       g.font = 'bold 8px "Trebuchet MS", sans-serif';
@@ -4751,14 +4953,16 @@
     if (state.mode === MODE.MENU) return;
 
     const k = state.kiln;
-    const reqColA = FILAMENT_COLORS[k.reqA];
-    const reqColB = FILAMENT_COLORS[k.reqB];
+    const count = state.pyrometer.nodeCount || 2;
+    const isQuad = count === 4;
+    const reqSeq =
+      k.reqSeq && k.reqSeq.length === count ? k.reqSeq : KILN_ZONES[k.zoneIndex].seq.slice(0, count);
     const isMatched = k.matchStatus === 'matched';
     const isWrong = k.matchStatus === 'wrong';
 
-    const px = 356;
+    const px = isQuad ? 304 : 356;
     const py = 16;
-    const pw = 248;
+    const pw = isQuad ? 352 : 248;
     const ph = 104;
 
     g.save();
@@ -4776,62 +4980,93 @@
     g.lineWidth = isMatched || k.mismatchFlash > 0.08 ? 2.4 : 1.8;
     g.stroke();
 
-    // Header: Zone name & zones completed counter
+    // Header: Zone name & sequence counter
     g.font = 'bold 9.5px "Trebuchet MS", sans-serif';
     g.textAlign = 'left';
     g.textBaseline = 'top';
     g.fillStyle = '#c8af86';
-    g.fillText(`KILN ZONE · ${k.name}`, px + 14, py + 10);
+    g.fillText(
+      isQuad ? `KILN ZONE · ${k.name} (4-NODE SEQ)` : `KILN ZONE · ${k.name}`,
+      px + 14,
+      py + 10
+    );
 
     g.textAlign = 'right';
     g.fillStyle = isMatched ? '#7dffb2' : isWrong ? '#ff8b78' : '#ffd166';
     g.fillText(
-      isMatched ? 'REGULATING' : k.isSwapped ? 'SWAPPED' : isWrong ? 'MISMATCH' : `ZONES: ${k.zonesCompleted}`,
+      isMatched
+        ? 'SEQ LOCKED'
+        : k.isOrderWrong
+          ? 'WRONG ORDER'
+          : isQuad
+            ? `SEQ ${k.matchedCount}/4`
+            : isWrong
+              ? 'MISMATCH'
+              : `ZONES: ${k.zonesCompleted}`,
       px + pw - 14,
       py + 10
     );
 
-    // Required filament color orbs: A [color] + B [color]
-    const drawTargetOrb = (ox, oy, label, col, ok) => {
+    // Required filament color sequence pills: A→B (Level 1) or A→B→C→D (Level 2+)
+    const drawTargetOrb = (ox, oy, label, col, ok, compact) => {
+      const boxW = compact ? 66 : 88;
       g.fillStyle = 'rgba(0,0,0,0.52)';
-      roundRectPath(g, ox - 36, oy - 13, 88, 26, 5);
+      roundRectPath(g, ox - boxW * 0.5, oy - 13, boxW, 26, 5);
       g.fill();
       g.strokeStyle = ok ? '#62f0a0' : 'rgba(255, 118, 96, 0.52)';
       g.lineWidth = 1.2;
       g.stroke();
 
-      // Label
-      g.font = 'bold 9.5px "Trebuchet MS", sans-serif';
+      g.font = `bold ${compact ? 8.8 : 9.5}px "Trebuchet MS", sans-serif`;
       g.fillStyle = '#e8d4b0';
       g.textAlign = 'left';
       g.textBaseline = 'middle';
-      g.fillText(label, ox - 28, oy + 0.5);
+      g.fillText(label, ox - boxW * 0.5 + 7, oy + 0.5);
 
-      // Required color orb
       g.fillStyle = col.glow;
       g.beginPath();
-      g.arc(ox - 2, oy, 7.2, 0, Math.PI * 2);
+      g.arc(ox + (compact ? -1 : 3), oy, compact ? 6.2 : 7.2, 0, Math.PI * 2);
       g.fill();
       g.strokeStyle = col.hex;
-      g.lineWidth = 1.5;
+      g.lineWidth = 1.4;
       g.stroke();
 
-      // Match checkmark / cross
-      g.font = 'bold 11px "Trebuchet MS", sans-serif';
+      g.font = `bold ${compact ? 10 : 11}px "Trebuchet MS", sans-serif`;
       g.textAlign = 'right';
       g.fillStyle = ok ? '#7dffb2' : '#ff7b6a';
-      g.fillText(ok ? '✓' : '×', ox + 43, oy + 0.5);
+      g.fillText(ok ? '✓' : '×', ox + boxW * 0.5 - 6, oy + 0.5);
     };
 
-    drawTargetOrb(px + 54, py + 43, 'A:', reqColA, k.nodeAMatch);
-    drawTargetOrb(px + 178, py + 43, 'B:', reqColB, k.nodeBMatch);
-
-    // Center "+" link icon
-    g.font = 'bold 12px "Trebuchet MS", sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillStyle = isMatched ? '#7dffb2' : '#b49a74';
-    g.fillText(isMatched ? '=' : '+', px + pw * 0.5, py + 43);
+    if (isQuad) {
+      const startX = px + 47;
+      const stepX = 86;
+      const ids = ['A:', 'B:', 'C:', 'D:'];
+      for (let i = 0; i < 4; i++) {
+        drawTargetOrb(
+          startX + i * stepX,
+          py + 43,
+          ids[i],
+          FILAMENT_COLORS[reqSeq[i]],
+          Boolean(k.nodeMatches[i]),
+          true
+        );
+        if (i < 3) {
+          g.font = 'bold 11px "Trebuchet MS", sans-serif';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillStyle = isMatched ? '#7dffb2' : '#c8a974';
+          g.fillText('→', startX + i * stepX + 43, py + 43);
+        }
+      }
+    } else {
+      drawTargetOrb(px + 62, py + 43, 'A:', FILAMENT_COLORS[reqSeq[0]], Boolean(k.nodeMatches[0]), false);
+      drawTargetOrb(px + 186, py + 43, 'B:', FILAMENT_COLORS[reqSeq[1]], Boolean(k.nodeMatches[1]), false);
+      g.font = 'bold 12px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = isMatched ? '#7dffb2' : '#b49a74';
+      g.fillText(isMatched ? '=' : '+', px + pw * 0.5, py + 43);
+    }
 
     // Regulation progress bar along bottom of plaque
     const barX = px + 14;
