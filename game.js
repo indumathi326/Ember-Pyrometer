@@ -6,12 +6,21 @@
   const HEIGHT = 540;
   const HORIZON_Y = 356;
 
-  // Walkable floor boundaries
+  // Walkable floor boundaries (keeps full sprite, head, boots, and probe inside screen)
   const FLOOR_BOUNDS = {
     minX: 118,
-    maxX: 842,
+    maxX: 882,
     minY: 382,
-    maxY: 498,
+    maxY: 506,
+    spriteHalfW: 30,
+  };
+
+  // Solid elliptical collision footprint for the anvil oak stump
+  const ANVIL_COLLIDER = {
+    x: 766,
+    y: 446,
+    rx: 56,
+    ry: 22,
   };
 
   // Interactive bellows geometry and trigger zone
@@ -77,6 +86,7 @@
   // Utility helpers
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   const lerp = (a, b, t) => a + (b - a) * t;
+  const damp = (a, b, rate, dt) => lerp(a, b, 1 - Math.exp(-rate * dt));
 
   function seededRandom(seed) {
     let s = seed >>> 0;
@@ -219,13 +229,24 @@
       vx: 0,
       vy: 0,
       facing: -1, // -1 left toward forge, +1 right
+      visualFacing: -1, // smoothly interpolated horizontal flip for crisp turns
       speedX: 255,
-      speedY: 138,
+      speedY: 146,
+      sprintMultiplier: 1.42,
+      accelRate: 14.5,
+      decelRate: 12.0,
       walkPhase: 0,
+      walkBlend: 0, // 0 = idle stance, 1 = full stride
       breathPhase: 0,
+      sprintRatio: 0,
       pumpAnim: 0, // 0..1 visual arm/body pump lunge
+      animState: 'idle', // 'idle' | 'walk' | 'run' | 'pump'
+      blinkTimer: 2.8,
+      isBlinking: false,
       nearBellows: true,
       stepDustTimer: 0,
+      stepSide: 1,
+      moveTarget: null, // optional click-to-walk destination {x, y}
     },
     embers: [],
     smoke: [],
@@ -836,7 +857,13 @@
     state.player.vx = 0;
     state.player.vy = 0;
     state.player.facing = -1;
+    state.player.visualFacing = -1;
+    state.player.walkBlend = 0;
+    state.player.walkPhase = 0;
+    state.player.sprintRatio = 0;
     state.player.pumpAnim = 0;
+    state.player.animState = 'idle';
+    state.player.moveTarget = null;
     updateControlLabels();
     audio.playChime(440, 0.18, 0.08);
   }
@@ -916,6 +943,8 @@
       if (state.mode === MODE.MENU || state.mode === MODE.GAMEOVER) {
         startGame();
       }
+    } else if (code === 'KeyR' && state.mode === MODE.GAMEOVER) {
+      startGame();
     }
   });
 
@@ -953,14 +982,29 @@
     }
 
     if (state.mode === MODE.PLAYING) {
-      // Clicking bellows or nearby area pumps the bellows directly
+      // Clicking bellows pumps directly; clicking the floor sets a smooth walk target
       const distToBellows = Math.hypot(pt.x - 498, pt.y - 294);
       if (distToBellows < 165) {
+        state.player.moveTarget = null;
         triggerBellowsPump();
+      } else if (pt.y >= FLOOR_BOUNDS.minY - 24) {
+        let tx = clamp(pt.x, FLOOR_BOUNDS.minX, FLOOR_BOUNDS.maxX);
+        let ty = clamp(pt.y, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
+        const adx = tx - ANVIL_COLLIDER.x;
+        const ady = ty - ANVIL_COLLIDER.y;
+        const aNorm =
+          (adx * adx) / (ANVIL_COLLIDER.rx * ANVIL_COLLIDER.rx) +
+          (ady * ady) / (ANVIL_COLLIDER.ry * ANVIL_COLLIDER.ry);
+        if (aNorm < 1 && aNorm > 0.0001) {
+          const push = 1.04 / Math.sqrt(aNorm);
+          tx = clamp(ANVIL_COLLIDER.x + adx * push, FLOOR_BOUNDS.minX, FLOOR_BOUNDS.maxX);
+          ty = clamp(ANVIL_COLLIDER.y + ady * push, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
+        }
+        state.player.moveTarget = { x: tx, y: ty };
       } else if (state.player.nearBellows && pt.y > 120) {
+        state.player.moveTarget = null;
         triggerBellowsPump();
       } else {
-        // Gentle nudge facing toward click
         state.player.facing = pt.x >= state.player.x ? 1 : -1;
       }
     }
@@ -993,6 +1037,10 @@
       state.bellows.compression = (Math.sin(state.time * 1.4) * 0.5 + 0.5) * 0.35;
       state.player.breathPhase += dt * 2.2;
       state.player.facing = -1;
+      state.player.visualFacing = -1;
+      state.player.walkBlend = 0;
+      state.player.animState = 'idle';
+      updatePlayerBlink(state.player, dt);
       state.player.nearBellows = true;
       input.justPressed.clear();
       return;
@@ -1006,50 +1054,8 @@
     // --- PLAYING STATE ---
     state.elapsed += dt;
 
-    // 1. Player Movement
-    let moveX = 0;
-    let moveY = 0;
-    if (input.keys.has('ArrowLeft') || input.keys.has('KeyA')) moveX -= 1;
-    if (input.keys.has('ArrowRight') || input.keys.has('KeyD')) moveX += 1;
-    if (input.keys.has('ArrowUp') || input.keys.has('KeyW')) moveY -= 1;
-    if (input.keys.has('ArrowDown') || input.keys.has('KeyS')) moveY += 1;
-
-    if (moveX !== 0 && moveY !== 0) {
-      const inv = 1 / Math.SQRT2;
-      moveX *= inv;
-      moveY *= inv;
-    }
-
-    const p = state.player;
-    const targetVx = moveX * p.speedX;
-    const targetVy = moveY * p.speedY;
-    p.vx = lerp(p.vx, targetVx, clamp(dt * 12, 0, 1));
-    p.vy = lerp(p.vy, targetVy, clamp(dt * 12, 0, 1));
-
-    p.x = clamp(p.x + p.vx * dt, FLOOR_BOUNDS.minX, FLOOR_BOUNDS.maxX);
-    p.y = clamp(p.y + p.vy * dt, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
-
-    const speed = Math.hypot(p.vx, p.vy);
-    if (moveX !== 0) {
-      p.facing = moveX > 0 ? 1 : -1;
-    }
-
-    if (speed > 20) {
-      p.walkPhase += dt * (8 + (speed / p.speedX) * 4.5);
-      p.stepDustTimer -= dt;
-      if (p.stepDustTimer <= 0) {
-        spawnFloorDust(p.x, p.y, p.facing);
-        p.stepDustTimer = 0.22;
-      }
-    } else {
-      p.breathPhase += dt * 2.6;
-    }
-
-    p.pumpAnim = Math.max(0, p.pumpAnim - dt * 3.8);
-
-    // Distance check to bellows handle zone
-    const distToBellows = Math.hypot(p.x - BELLOWS.interactX, (p.y - BELLOWS.interactY) * 1.15);
-    p.nearBellows = distToBellows <= BELLOWS.interactRadius;
+    // 1. Smooth Player Movement, Boundaries & Animation State
+    updatePlayerMovement(dt);
 
     // 2. Bellows Input & Spring Physics
     state.bellows.cooldown = Math.max(0, state.bellows.cooldown - dt);
@@ -1100,6 +1106,168 @@
     }
 
     input.justPressed.clear();
+  }
+
+  function updatePlayerBlink(p, dt) {
+    p.blinkTimer -= dt;
+    if (p.blinkTimer <= 0) {
+      if (p.isBlinking) {
+        p.isBlinking = false;
+        p.blinkTimer = 2.6 + Math.random() * 2.8;
+      } else {
+        p.isBlinking = true;
+        p.blinkTimer = 0.13;
+      }
+    }
+  }
+
+  function resolvePlayerBounds(p) {
+    // 1. Keep player cleanly inside playable floor & viewport margins
+    const depthScale =
+      0.92 + ((p.y - FLOOR_BOUNDS.minY) / (FLOOR_BOUNDS.maxY - FLOOR_BOUNDS.minY)) * 0.16;
+    const minScreenX = Math.max(FLOOR_BOUNDS.minX, FLOOR_BOUNDS.spriteHalfW * depthScale);
+    const maxScreenX = Math.min(FLOOR_BOUNDS.maxX, WIDTH - FLOOR_BOUNDS.spriteHalfW * depthScale);
+
+    if (p.x < minScreenX) {
+      p.x = minScreenX;
+      if (p.vx < 0) p.vx = 0;
+    } else if (p.x > maxScreenX) {
+      p.x = maxScreenX;
+      if (p.vx > 0) p.vx = 0;
+    }
+
+    if (p.y < FLOOR_BOUNDS.minY) {
+      p.y = FLOOR_BOUNDS.minY;
+      if (p.vy < 0) p.vy = 0;
+    } else if (p.y > FLOOR_BOUNDS.maxY) {
+      p.y = FLOOR_BOUNDS.maxY;
+      if (p.vy > 0) p.vy = 0;
+    }
+
+    // 2. Smooth elliptical collision push-out around the oak stump / anvil
+    const dx = p.x - ANVIL_COLLIDER.x;
+    const dy = p.y - ANVIL_COLLIDER.y;
+    const normDistSq =
+      (dx * dx) / (ANVIL_COLLIDER.rx * ANVIL_COLLIDER.rx) +
+      (dy * dy) / (ANVIL_COLLIDER.ry * ANVIL_COLLIDER.ry);
+    if (normDistSq < 1 && normDistSq > 0.0001) {
+      const scale = 1 / Math.sqrt(normDistSq);
+      p.x = ANVIL_COLLIDER.x + dx * scale;
+      p.y = ANVIL_COLLIDER.y + dy * scale;
+      // Gently re-clamp inside outer screen walls after push-out
+      p.x = clamp(p.x, minScreenX, maxScreenX);
+      p.y = clamp(p.y, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
+      // Cancel inward velocity component along collision normal
+      const nx = dx / (ANVIL_COLLIDER.rx * ANVIL_COLLIDER.rx);
+      const ny = dy / (ANVIL_COLLIDER.ry * ANVIL_COLLIDER.ry);
+      const nLen = Math.hypot(nx, ny) || 1;
+      const vn = (p.vx * nx + p.vy * ny) / nLen;
+      if (vn < 0) {
+        p.vx -= (vn * nx) / nLen;
+        p.vy -= (vn * ny) / nLen;
+      }
+    }
+  }
+
+  function updatePlayerMovement(dt) {
+    const p = state.player;
+    let moveX = 0;
+    let moveY = 0;
+
+    // Keyboard input: both Arrow keys and WASD
+    if (input.keys.has('ArrowLeft') || input.keys.has('KeyA')) moveX -= 1;
+    if (input.keys.has('ArrowRight') || input.keys.has('KeyD')) moveX += 1;
+    if (input.keys.has('ArrowUp') || input.keys.has('KeyW')) moveY -= 1;
+    if (input.keys.has('ArrowDown') || input.keys.has('KeyS')) moveY += 1;
+
+    const usingKeyboard = moveX !== 0 || moveY !== 0;
+    if (usingKeyboard) {
+      p.moveTarget = null;
+    } else if (p.moveTarget) {
+      // Optional click-to-walk on the workshop floor
+      const tx = p.moveTarget.x - p.x;
+      const ty = p.moveTarget.y - p.y;
+      const dist = Math.hypot(tx, ty);
+      if (dist < 10) {
+        p.moveTarget = null;
+      } else {
+        moveX = tx / dist;
+        moveY = ty / dist;
+      }
+    }
+
+    // Normalize diagonal movement so speed stays uniform in all directions
+    const moveMag = Math.hypot(moveX, moveY);
+    if (moveMag > 1) {
+      moveX /= moveMag;
+      moveY /= moveMag;
+    }
+
+    const isSprinting =
+      (input.keys.has('ShiftLeft') || input.keys.has('ShiftRight')) && moveMag > 0.05;
+    const speedMult = isSprinting ? p.sprintMultiplier : 1;
+    p.sprintRatio = damp(p.sprintRatio, isSprinting ? 1 : 0, 10, dt);
+
+    // Frame-rate-independent acceleration and deceleration damping
+    const targetVx = moveX * p.speedX * speedMult;
+    const targetVy = moveY * p.speedY * speedMult;
+    const rateX = Math.abs(targetVx) > Math.abs(p.vx) ? p.accelRate : p.decelRate;
+    const rateY = Math.abs(targetVy) > Math.abs(p.vy) ? p.accelRate : p.decelRate;
+    p.vx = damp(p.vx, targetVx, rateX, dt);
+    p.vy = damp(p.vy, targetVy, rateY, dt);
+
+    // Snap tiny residual velocity to zero for crisp stops
+    if (Math.abs(p.vx) < 1.5 && targetVx === 0) p.vx = 0;
+    if (Math.abs(p.vy) < 1.5 && targetVy === 0) p.vy = 0;
+
+    // Integrate position and resolve screen/prop boundaries
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    resolvePlayerBounds(p);
+
+    // Smooth visual facing flip when changing horizontal direction
+    if (moveX > 0.12) {
+      p.facing = 1;
+    } else if (moveX < -0.12) {
+      p.facing = -1;
+    }
+    p.visualFacing = damp(p.visualFacing, p.facing, 18, dt);
+
+    // Animation state, stride blending, breathing, and alternating footstep dust
+    const speed = Math.hypot(p.vx, p.vy);
+    const maxWalk = p.speedX * speedMult;
+    const movingBlendTarget = clamp(speed / 65, 0, 1);
+    p.walkBlend = damp(p.walkBlend, movingBlendTarget, 12, dt);
+
+    if (p.pumpAnim > 0.08) {
+      p.animState = 'pump';
+    } else if (isSprinting && speed > 45) {
+      p.animState = 'run';
+    } else if (speed > 20) {
+      p.animState = 'walk';
+    } else {
+      p.animState = 'idle';
+    }
+
+    if (speed > 18) {
+      const freq = 7.6 + (speed / maxWalk) * (isSprinting ? 7.4 : 4.8);
+      p.walkPhase += dt * freq;
+      p.stepDustTimer -= dt;
+      if (p.stepDustTimer <= 0) {
+        p.stepSide *= -1;
+        spawnFloorDust(p.x + p.stepSide * 5, p.y, p.vx >= 0 ? 1 : -1);
+        p.stepDustTimer = isSprinting ? 0.15 : 0.23;
+      }
+    } else {
+      p.breathPhase += dt * 2.5;
+    }
+
+    updatePlayerBlink(p, dt);
+    p.pumpAnim = Math.max(0, p.pumpAnim - dt * 3.8);
+
+    // Distance check to bellows handle zone
+    const distToBellows = Math.hypot(p.x - BELLOWS.interactX, (p.y - BELLOWS.interactY) * 1.15);
+    p.nearBellows = distToBellows <= BELLOWS.interactRadius;
   }
 
   function triggerGameOver(reason) {
@@ -1733,29 +1901,41 @@
   // Articulated 2D Player Sprite (Blacksmith Apprentice / Pyrometer Operator)
   function drawPlayerSprite(g, p, glowPower, heatNorm) {
     const depthScale = 0.92 + ((p.y - FLOOR_BOUNDS.minY) / (FLOOR_BOUNDS.maxY - FLOOR_BOUNDS.minY)) * 0.16;
-    const speedNorm = clamp(Math.hypot(p.vx, p.vy) / p.speedX, 0, 1);
-    const isMoving = speedNorm > 0.08;
+    const blend = clamp(p.walkBlend, 0, 1);
+    const sprintBoost = 1 + p.sprintRatio * 0.32;
 
-    const bobY = isMoving
-      ? Math.abs(Math.sin(p.walkPhase)) * -5.5
-      : Math.sin(p.breathPhase) * -1.4;
-    const legSwing = isMoving ? Math.sin(p.walkPhase) * 11 : 0;
-    const armSwing = isMoving ? -Math.sin(p.walkPhase) * 9 : 0;
+    const walkBob = Math.abs(Math.sin(p.walkPhase)) * (-5.6 * sprintBoost);
+    const idleBob = Math.sin(p.breathPhase) * -1.5;
+    const bobY = lerp(idleBob, walkBob, blend);
+
+    // Subtle squash-and-stretch on footsteps while moving
+    const hopFactor = Math.abs(Math.sin(p.walkPhase)) * blend;
+    const stretchY = 1 + hopFactor * 0.032;
+    const squashX = 1 - hopFactor * 0.025;
+
+    const legSwing = Math.sin(p.walkPhase) * 12.5 * sprintBoost * blend;
+    const armSwing = -Math.sin(p.walkPhase) * 10.5 * sprintBoost * blend;
     const lungeX = p.pumpAnim * 12;
-    const lungeTilt = p.pumpAnim * 0.14;
+    const moveLean = (p.vx / p.speedX) * 0.075 * (p.facing >= 0 ? 1 : -1);
+    const lungeTilt = p.pumpAnim * 0.14 + moveLean;
+
+    // Prevent degenerate zero scale during horizontal flip transition
+    const rawFlip = p.visualFacing;
+    const flipScale = (rawFlip >= 0 ? 1 : -1) * Math.max(0.12, Math.abs(rawFlip));
 
     g.save();
     g.translate(p.x, p.y);
     g.scale(depthScale, depthScale);
 
-    // 1. Grounded contact shadow
+    // 1. Grounded contact shadow (shrinks subtly at footstep hop apex)
+    const shadowScale = 1 - hopFactor * 0.14;
     g.fillStyle = 'rgba(0, 0, 0, 0.46)';
     g.beginPath();
-    g.ellipse(0, 3, 25, 8.5, 0, 0, Math.PI * 2);
+    g.ellipse(0, 3, 25 * shadowScale, 8.5 * shadowScale, 0, 0, Math.PI * 2);
     g.fill();
 
-    // Flip horizontally to match movement/facing direction
-    g.scale(p.facing, 1);
+    // Smooth horizontal flip & squash-stretch rig
+    g.scale(flipScale * squashX, stretchY);
     g.translate(lungeX, bobY);
     g.rotate(lungeTilt);
 
@@ -1879,11 +2059,13 @@
     g.beginPath();
     g.ellipse(-1, -7, 13.5, 3.6, -0.06, 0, Math.PI * 2);
     g.fill();
-    // Bandana trailing knot
+    // Bandana trailing knot (flutters faster while walking/running)
+    const ribbonFlutter =
+      Math.sin(state.time * (5 + blend * 10 * sprintBoost)) * (1.5 + blend * 4.2);
     g.beginPath();
     g.moveTo(-13, -7);
-    g.lineTo(-22, -4);
-    g.lineTo(-19, 2);
+    g.lineTo(-23 - blend * 4, -4 + ribbonFlutter);
+    g.lineTo(-20 - blend * 3, 2 + ribbonFlutter * 0.85);
     g.lineTo(-12, -4);
     g.closePath();
     g.fill();
@@ -1907,15 +2089,24 @@
     g.arc(11.4, -9.3, 1.1, 0, Math.PI * 2);
     g.fill();
 
-    // Eye & brow
-    g.fillStyle = '#1f1511';
-    g.beginPath();
-    g.ellipse(6.5, 0.5, 1.7, 2.3, 0, 0, Math.PI * 2);
-    g.fill();
-    g.fillStyle = '#ffffff';
-    g.beginPath();
-    g.arc(7.1, -0.3, 0.7, 0, Math.PI * 2);
-    g.fill();
+    // Eye & brow (with natural periodic idle blink)
+    if (p.isBlinking) {
+      g.strokeStyle = '#1f1511';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(4.6, 0.8);
+      g.lineTo(8.5, 0.8);
+      g.stroke();
+    } else {
+      g.fillStyle = '#1f1511';
+      g.beginPath();
+      g.ellipse(6.5, 0.5, 1.7, 2.3, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.arc(7.1, -0.3, 0.7, 0, Math.PI * 2);
+      g.fill();
+    }
 
     // Subtle soot smudge on cheek
     g.fillStyle = 'rgba(42, 30, 26, 0.25)';
