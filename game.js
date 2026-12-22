@@ -1,0 +1,2414 @@
+(() => {
+  'use strict';
+
+  // Logical canvas resolution (16:9 single-screen arcade frame)
+  const WIDTH = 960;
+  const HEIGHT = 540;
+  const HORIZON_Y = 356;
+
+  // Walkable floor boundaries
+  const FLOOR_BOUNDS = {
+    minX: 118,
+    maxX: 842,
+    minY: 382,
+    maxY: 498,
+  };
+
+  // Interactive bellows geometry and trigger zone
+  const BELLOWS = {
+    nozzleX: 288,
+    nozzleY: 296,
+    pivotX: 432,
+    pivotY: 282,
+    backX: 590,
+    handleX: 618,
+    handleY: 312,
+    interactX: 598,
+    interactY: 392,
+    interactRadius: 118,
+  };
+
+  // Forge firebox center (source of light, embers, and heat)
+  const HEARTH = {
+    centerX: 210,
+    fireY: 308,
+    leftX: 128,
+    rightX: 292,
+    topY: 218,
+    baseY: 332,
+  };
+
+  // Game balance constants (Pyrometer °C scale)
+  const TEMP_MIN = 160;
+  const TEMP_MAX = 1400;
+  const START_TEMP = 640;
+  const TARGET_MIN = 820;
+  const TARGET_MAX = 1120;
+  const OVERHEAT_WARN = 1180;
+  const FREEZE_WARN = 420;
+  const STORAGE_KEY = 'ember_pyrometer_high_score_v1';
+
+  // Game states
+  const MODE = {
+    MENU: 'MENU',
+    PLAYING: 'PLAYING',
+    PAUSED: 'PAUSED',
+    GAMEOVER: 'GAMEOVER',
+  };
+
+  // DOM references
+  const canvas = document.getElementById('game-canvas');
+  const ctx = canvas.getContext('2d');
+  const muteBtn = document.getElementById('btn-mute');
+  const muteLabel = document.getElementById('mute-label');
+  const pauseBtn = document.getElementById('btn-pause');
+  const pauseLabel = document.getElementById('pause-label');
+
+  // High-DPI scaling helper (keeps logical 960x540 crisp)
+  function configureCanvasResolution() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = WIDTH * dpr;
+    canvas.height = HEIGHT * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  configureCanvasResolution();
+  window.addEventListener('resize', configureCanvasResolution);
+
+  // Utility helpers
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  function seededRandom(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function loadHighScore() {
+    try {
+      const saved = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
+      return Number.isFinite(saved) && saved > 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function saveHighScore(score) {
+    try {
+      localStorage.setItem(STORAGE_KEY, String(Math.floor(score)));
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+
+  // Optional lightweight procedural Web Audio SFX
+  const audio = {
+    ctx: null,
+    muted: false,
+    unlocked: false,
+    unlock() {
+      if (this.unlocked) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        this.unlocked = true;
+      } catch {
+        // Ignore if audio unavailable
+      }
+    },
+    playBellowsWhoosh(intensity = 1) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const duration = 0.24;
+        const bufferSize = Math.floor(this.ctx.sampleRate * duration);
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+        }
+
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(220, now);
+        filter.frequency.exponentialRampToValueAtTime(640, now + 0.08);
+        filter.frequency.exponentialRampToValueAtTime(180, now + duration);
+        filter.Q.value = 1.4;
+
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.14 * intensity, now + 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start(now);
+      } catch {
+        // Ignore playback errors
+      }
+    },
+    playChime(freq = 520, duration = 0.16, vol = 0.07) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.18, now + duration);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(vol, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.02);
+      } catch {
+        // Ignore playback errors
+      }
+    },
+    playEndTone(victory = false) {
+      if (this.muted || !this.ctx) return;
+      const base = victory ? 440 : 210;
+      this.playChime(base, 0.22, 0.08);
+      setTimeout(() => this.playChime(victory ? 660 : 155, 0.34, 0.08), 110);
+    },
+  };
+
+  // Input tracking
+  const input = {
+    keys: new Set(),
+    justPressed: new Set(),
+    pointerX: 0,
+    pointerY: 0,
+  };
+
+  // Primary game state object
+  const state = {
+    mode: MODE.MENU,
+    time: 0,
+    elapsed: 0,
+    score: 0,
+    highScore: loadHighScore(),
+    temperature: START_TEMP,
+    targetMin: TARGET_MIN,
+    targetMax: TARGET_MAX,
+    stability: 100, // 0..100 furnace integrity
+    inOptimalZone: false,
+    failReason: '',
+    screenShake: 0,
+    flashAlpha: 0,
+    bellows: {
+      compression: 0, // 0 = expanded, 1 = fully compressed
+      velocity: 0,
+      cooldown: 0,
+      pumpCount: 0,
+      airPulse: 0,
+    },
+    player: {
+      x: 590,
+      y: 422,
+      vx: 0,
+      vy: 0,
+      facing: -1, // -1 left toward forge, +1 right
+      speedX: 255,
+      speedY: 138,
+      walkPhase: 0,
+      breathPhase: 0,
+      pumpAnim: 0, // 0..1 visual arm/body pump lunge
+      nearBellows: true,
+      stepDustTimer: 0,
+    },
+    embers: [],
+    smoke: [],
+    dustMotes: [],
+    airStream: [],
+    floorDust: [],
+  };
+
+  // Initialize ambient particles
+  function seedAmbientParticles() {
+    state.dustMotes = [];
+    for (let i = 0; i < 36; i++) {
+      state.dustMotes.push({
+        x: Math.random() * WIDTH,
+        y: 65 + Math.random() * (HEIGHT - 120),
+        r: 0.9 + Math.random() * 1.9,
+        vx: -8 + Math.random() * 16,
+        vy: -12 - Math.random() * 14,
+        alpha: 0.12 + Math.random() * 0.28,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    state.embers = [];
+    for (let i = 0; i < 18; i++) {
+      spawnEmber(true);
+    }
+    state.smoke = [];
+    for (let i = 0; i < 10; i++) {
+      spawnSmoke(true);
+    }
+  }
+
+  function spawnEmber(randomHeight = false, burst = false) {
+    const heatNorm = clamp((state.temperature - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1);
+    state.embers.push({
+      x: HEARTH.leftX + 18 + Math.random() * (HEARTH.rightX - HEARTH.leftX - 36),
+      y: randomHeight ? HEARTH.topY + Math.random() * 100 : HEARTH.fireY - 4 - Math.random() * 10,
+      vx: (Math.random() - 0.5) * (burst ? 110 : 42) - (burst ? 18 : 0),
+      vy: -(burst ? 95 + Math.random() * 140 : 28 + Math.random() * (55 + heatNorm * 75)),
+      size: burst ? 2.1 + Math.random() * 2.8 : 1.3 + Math.random() * 2.2,
+      life: 0,
+      maxLife: burst ? 0.55 + Math.random() * 0.75 : 0.8 + Math.random() * 1.4,
+      hueShift: Math.random(),
+    });
+  }
+
+  function spawnSmoke(randomY = false) {
+    state.smoke.push({
+      x: HEARTH.centerX + (Math.random() - 0.5) * 90,
+      y: randomY ? 120 + Math.random() * 170 : HEARTH.fireY - 22,
+      vx: (Math.random() - 0.5) * 14,
+      vy: -(24 + Math.random() * 22),
+      r: 14 + Math.random() * 16,
+      growth: 16 + Math.random() * 14,
+      life: 0,
+      maxLife: 2.0 + Math.random() * 1.5,
+      alpha: 0.14 + Math.random() * 0.12,
+    });
+  }
+
+  function spawnAirPuff() {
+    for (let i = 0; i < 12; i++) {
+      state.airStream.push({
+        x: BELLOWS.nozzleX + 8,
+        y: BELLOWS.nozzleY + (Math.random() - 0.5) * 10,
+        vx: -(170 + Math.random() * 130),
+        vy: (Math.random() - 0.5) * 44 + 18,
+        r: 2.5 + Math.random() * 3.8,
+        life: 0,
+        maxLife: 0.25 + Math.random() * 0.2,
+      });
+    }
+  }
+
+  function spawnFloorDust(x, y, dir) {
+    state.floorDust.push({
+      x: x - dir * 8,
+      y: y + 1,
+      vx: -dir * (14 + Math.random() * 22),
+      vy: -(6 + Math.random() * 12),
+      r: 2.5 + Math.random() * 3.2,
+      life: 0,
+      maxLife: 0.35 + Math.random() * 0.2,
+    });
+  }
+
+  // Pre-rendered static blacksmith bellows room background
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = WIDTH;
+  bgCanvas.height = HEIGHT;
+  const bgCtx = bgCanvas.getContext('2d');
+
+  function buildWorkshopBackground() {
+    const g = bgCtx;
+    const rand = seededRandom(40219);
+
+    // 1. Base warm soot wall gradient
+    const wallGrad = g.createLinearGradient(0, 0, 0, HORIZON_Y);
+    wallGrad.addColorStop(0, '#140f0d');
+    wallGrad.addColorStop(0.28, '#231a16');
+    wallGrad.addColorStop(0.75, '#2d211b');
+    wallGrad.addColorStop(1, '#241a15');
+    g.fillStyle = wallGrad;
+    g.fillRect(0, 0, WIDTH, HORIZON_Y);
+
+    // 2. Staggered masonry stone blocks
+    const rows = 13;
+    const rowH = HORIZON_Y / rows;
+    for (let r = 0; r < rows; r++) {
+      const y = r * rowH;
+      const offset = r % 2 === 0 ? 0 : -28;
+      let x = offset;
+      while (x < WIDTH) {
+        const w = 48 + Math.floor(rand() * 34);
+        const shade = Math.floor(rand() * 20) - 10;
+        const soot = Math.max(0, 1 - r / 5) * 14;
+        const red = clamp(50 + shade - soot, 22, 82);
+        const green = clamp(39 + Math.floor(shade * 0.8) - soot, 18, 66);
+        const blue = clamp(34 + Math.floor(shade * 0.7) - soot, 15, 58);
+
+        g.fillStyle = `rgb(${red}, ${green}, ${blue})`;
+        roundRectPath(g, x + 2, y + 2, w - 4, rowH - 4, 3);
+        g.fill();
+
+        // Top stone edge highlight
+        g.fillStyle = 'rgba(255, 220, 180, 0.045)';
+        g.fillRect(x + 4, y + 3, w - 8, 2);
+
+        // Bottom stone shadow edge
+        g.fillStyle = 'rgba(0, 0, 0, 0.28)';
+        g.fillRect(x + 4, y + rowH - 5, w - 8, 2);
+
+        // Occasional crack / chip detail
+        if (rand() < 0.22) {
+          g.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+          g.lineWidth = 1;
+          g.beginPath();
+          const cx = x + 10 + rand() * (w - 20);
+          const cy = y + 6 + rand() * (rowH - 12);
+          g.moveTo(cx, cy);
+          g.lineTo(cx + (rand() - 0.5) * 14, cy + 5 + rand() * 8);
+          g.stroke();
+        }
+        x += w;
+      }
+    }
+
+    // 3. Recessed timber arch window / soot vent on far right upper wall
+    g.save();
+    g.fillStyle = '#0e0b0a';
+    roundRectPath(g, 836, 128, 72, 108, 36);
+    g.fill();
+    // Faint moonlit indigo haze through vent slats
+    const ventGrad = g.createLinearGradient(836, 128, 836, 236);
+    ventGrad.addColorStop(0, '#1a2433');
+    ventGrad.addColorStop(1, '#12161e');
+    g.fillStyle = ventGrad;
+    roundRectPath(g, 842, 134, 60, 96, 30);
+    g.fill();
+    // Iron bars across vent
+    g.fillStyle = '#221c19';
+    for (let i = 0; i < 3; i++) {
+      g.fillRect(854 + i * 16, 132, 4, 100);
+    }
+    for (let i = 0; i < 3; i++) {
+      g.fillRect(840, 158 + i * 26, 64, 4);
+    }
+    // Stone frame trim
+    g.strokeStyle = '#3d3029';
+    g.lineWidth = 5;
+    roundRectPath(g, 836, 128, 72, 108, 36);
+    g.stroke();
+    g.restore();
+
+    // 4. Overhead dark timber roof beams & rafters
+    g.fillStyle = '#1d140f';
+    g.fillRect(0, 0, WIDTH, 40);
+    // Horizontal cross-beam
+    const beamGrad = g.createLinearGradient(0, 38, 0, 68);
+    beamGrad.addColorStop(0, '#3e291b');
+    beamGrad.addColorStop(0.55, '#2b1b11');
+    beamGrad.addColorStop(1, '#140c08');
+    g.fillStyle = beamGrad;
+    g.fillRect(0, 38, WIDTH, 28);
+
+    // Diagonal rafters
+    g.fillStyle = '#241710';
+    for (const rx of [90, 310, 560, 790]) {
+      g.save();
+      g.beginPath();
+      g.moveTo(rx, 0);
+      g.lineTo(rx + 26, 0);
+      g.lineTo(rx + 58, 66);
+      g.lineTo(rx + 32, 66);
+      g.closePath();
+      g.fill();
+      g.restore();
+    }
+
+    // Iron bracket straps on horizontal beam
+    for (const bx of [190, 448, 696, 892]) {
+      g.fillStyle = '#2e2a28';
+      g.fillRect(bx, 36, 12, 32);
+      g.fillStyle = '#62564f';
+      g.beginPath();
+      g.arc(bx + 6, 44, 2, 0, Math.PI * 2);
+      g.arc(bx + 6, 60, 2, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Support vertical wooden wall posts
+    for (const px of [12, 344, 628, 922]) {
+      const postGrad = g.createLinearGradient(px, 0, px + 26, 0);
+      postGrad.addColorStop(0, '#1a110b');
+      postGrad.addColorStop(0.45, '#3b271b');
+      postGrad.addColorStop(1, '#18100a');
+      g.fillStyle = postGrad;
+      g.fillRect(px, 60, 26, HORIZON_Y - 56);
+    }
+
+    // 5. Wall Tool Rack (right side between bellows & vent)
+    drawToolRack(g, 650, 162);
+
+    // 6. Flagstone workshop floor with warm perspective
+    const floorGrad = g.createLinearGradient(0, HORIZON_Y, 0, HEIGHT);
+    floorGrad.addColorStop(0, '#2a201b');
+    floorGrad.addColorStop(0.42, '#221a16');
+    floorGrad.addColorStop(1, '#140f0c');
+    g.fillStyle = floorGrad;
+    g.fillRect(0, HORIZON_Y, WIDTH, HEIGHT - HORIZON_Y);
+
+    // Perspective stone flagstones
+    const floorRows = 6;
+    let fy = HORIZON_Y;
+    for (let r = 0; r < floorRows; r++) {
+      const rowHeight = 22 + r * 7.2;
+      let fx = -20 + (r % 2) * 32;
+      while (fx < WIDTH + 40) {
+        const fw = 68 + r * 14 + Math.floor(rand() * 34);
+        const shade = Math.floor(rand() * 14) - 7;
+        const fr = clamp(46 + shade - r * 3, 20, 62);
+        const fg = clamp(36 + shade - r * 2.5, 16, 52);
+        const fb = clamp(32 + shade - r * 2, 14, 46);
+        g.fillStyle = `rgb(${fr}, ${fg}, ${fb})`;
+        roundRectPath(g, fx + 2, fy + 2, fw - 4, rowHeight - 3, 4);
+        g.fill();
+
+        g.fillStyle = 'rgba(255, 206, 160, 0.04)';
+        g.fillRect(fx + 5, fy + 3, fw - 10, 2);
+        g.fillStyle = 'rgba(0, 0, 0, 0.34)';
+        g.fillRect(fx + 4, fy + rowHeight - 4, fw - 8, 2);
+        fx += fw;
+      }
+      fy += rowHeight;
+    }
+
+    // Subtle ash scatter patch in front of hearth
+    const ashGrad = g.createRadialGradient(210, 392, 12, 210, 398, 125);
+    ashGrad.addColorStop(0, 'rgba(90, 76, 68, 0.35)');
+    ashGrad.addColorStop(0.6, 'rgba(65, 52, 46, 0.16)');
+    ashGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = ashGrad;
+    g.beginPath();
+    g.ellipse(210, 394, 128, 36, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Baseboard shadow seam along wall/floor horizon
+    const seamGrad = g.createLinearGradient(0, HORIZON_Y - 12, 0, HORIZON_Y + 20);
+    seamGrad.addColorStop(0, 'rgba(0,0,0,0)');
+    seamGrad.addColorStop(0.55, 'rgba(0,0,0,0.48)');
+    seamGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = seamGrad;
+    g.fillRect(0, HORIZON_Y - 12, WIDTH, 32);
+
+    // 7. Heavy Stone Forge Hearth & Chimney Hood (Left-Center)
+    drawForgeStructure(g);
+
+    // 8. Bellows timber support frame behind moving leather body
+    drawBellowsFrameBack(g);
+
+    // 9. Wooden Quenching Trough (mid-right against wall)
+    drawQuenchingTrough(g, 718, 336);
+
+    // 10. Stacked Iron Ingots & Charcoal Box (far left edge near hearth)
+    drawCharcoalCrate(g, 24, 344);
+  }
+
+  function drawToolRack(g, x, y) {
+    // Timber plank backing
+    g.fillStyle = '#180f0a';
+    roundRectPath(g, x + 3, y + 4, 162, 18, 3);
+    g.fill();
+    g.fillStyle = '#3f2a1d';
+    roundRectPath(g, x, y, 162, 18, 3);
+    g.fill();
+    g.fillStyle = 'rgba(255, 220, 170, 0.1)';
+    g.fillRect(x + 4, y + 2, 154, 2);
+
+    // Iron pegs & blacksmith tools
+    const pegs = [20, 52, 86, 118, 144];
+    for (const px of pegs) {
+      g.fillStyle = '#24201f';
+      g.beginPath();
+      g.arc(x + px, y + 9, 3, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Tool 1: Forge Tongs
+    g.strokeStyle = '#3e3a38';
+    g.lineWidth = 4;
+    g.beginPath();
+    g.moveTo(x + 20, y + 10);
+    g.lineTo(x + 15, y + 66);
+    g.moveTo(x + 20, y + 10);
+    g.lineTo(x + 25, y + 68);
+    g.stroke();
+    g.strokeStyle = '#5c5551';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(x + 19, y + 10);
+    g.lineTo(x + 15, y + 65);
+    g.stroke();
+
+    // Tool 2: Cross-peen Hammer
+    g.fillStyle = '#5a3b22';
+    g.fillRect(x + 49, y + 12, 6, 56);
+    g.fillStyle = '#3a3736';
+    roundRectPath(g, x + 38, y + 62, 28, 13, 3);
+    g.fill();
+    g.fillStyle = '#5b5653';
+    g.fillRect(x + 41, y + 63, 22, 3);
+
+    // Tool 3: Flat Coal Poker / Rake
+    g.strokeStyle = '#332f2e';
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.moveTo(x + 86, y + 12);
+    g.lineTo(x + 86, y + 78);
+    g.stroke();
+    g.fillStyle = '#474240';
+    g.fillRect(x + 76, y + 76, 20, 6);
+
+    // Tool 4: Heavy Sledge
+    g.fillStyle = '#604026';
+    g.fillRect(x + 115, y + 12, 7, 72);
+    g.fillStyle = '#2d2b2b';
+    roundRectPath(g, x + 106, y + 74, 25, 17, 3);
+    g.fill();
+
+    // Tool 5: Hanging brass spare ring / calipers
+    g.strokeStyle = '#9c7134';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.arc(x + 144, y + 34, 14, 0.35 * Math.PI, 2.2 * Math.PI);
+    g.stroke();
+  }
+
+  function drawForgeStructure(g) {
+    // Tapered stone chimney flue above hood
+    const chimneyGrad = g.createLinearGradient(120, 0, 300, 0);
+    chimneyGrad.addColorStop(0, '#2a201c');
+    chimneyGrad.addColorStop(0.45, '#473932');
+    chimneyGrad.addColorStop(1, '#261d19');
+    g.fillStyle = chimneyGrad;
+    g.beginPath();
+    g.moveTo(132, 0);
+    g.lineTo(288, 0);
+    g.lineTo(324, 180);
+    g.lineTo(96, 180);
+    g.closePath();
+    g.fill();
+
+    // Iron chimney tension bands
+    g.fillStyle = '#211d1c';
+    g.fillRect(118, 66, 184, 9);
+    g.fillRect(102, 134, 216, 10);
+    // Rivets
+    g.fillStyle = '#62564e';
+    for (const rx of [128, 170, 210, 250, 290]) {
+      g.beginPath();
+      g.arc(rx, 70.5, 2, 0, Math.PI * 2);
+      g.arc(rx, 139, 2, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Hearth hood lintel slab
+    g.fillStyle = '#4e4038';
+    roundRectPath(g, 82, 176, 256, 24, 5);
+    g.fill();
+    g.fillStyle = 'rgba(255, 224, 188, 0.1)';
+    g.fillRect(88, 178, 244, 3);
+    g.fillStyle = '#211814';
+    g.fillRect(82, 196, 256, 5);
+
+    // Hearth left & right stone piers
+    const pierGrad = g.createLinearGradient(88, 200, 140, 200);
+    pierGrad.addColorStop(0, '#312621');
+    pierGrad.addColorStop(0.55, '#4b3d35');
+    pierGrad.addColorStop(1, '#2d221d');
+    g.fillStyle = pierGrad;
+    g.fillRect(92, 200, 44, 132);
+    g.fillRect(284, 200, 44, 132);
+
+    // Stone brick mortar lines on piers
+    g.strokeStyle = 'rgba(0,0,0,0.4)';
+    g.lineWidth = 2;
+    for (let y = 222; y < 330; y += 22) {
+      g.beginPath();
+      g.moveTo(92, y);
+      g.lineTo(136, y);
+      g.moveTo(284, y);
+      g.lineTo(328, y);
+      g.stroke();
+    }
+
+    // Deep recessed firebox chamber
+    const boxGrad = g.createLinearGradient(136, 204, 136, 332);
+    boxGrad.addColorStop(0, '#0c0806');
+    boxGrad.addColorStop(0.65, '#190d09');
+    boxGrad.addColorStop(1, '#2a120a');
+    g.fillStyle = boxGrad;
+    g.fillRect(136, 200, 148, 132);
+
+    // Curved brick arch over firebox opening
+    g.strokeStyle = '#5c463a';
+    g.lineWidth = 14;
+    g.beginPath();
+    g.arc(210, 260, 74, Math.PI * 1.06, Math.PI * 1.94);
+    g.stroke();
+
+    // Inner firebrick highlights
+    g.strokeStyle = '#1f1512';
+    g.lineWidth = 2;
+    for (let i = 1; i < 8; i++) {
+      const ang = Math.PI + (i / 8) * Math.PI;
+      g.beginPath();
+      g.moveTo(210 + Math.cos(ang) * 66, 260 + Math.sin(ang) * 66);
+      g.lineTo(210 + Math.cos(ang) * 82, 260 + Math.sin(ang) * 82);
+      g.stroke();
+    }
+
+    // Iron tuyere collar hole on right wall of firebox (where bellows feeds in)
+    g.fillStyle = '#1c1817';
+    g.beginPath();
+    g.ellipse(292, 296, 12, 16, 0, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#4e4541';
+    g.lineWidth = 3;
+    g.stroke();
+
+    // Heavy stone hearth base platform / apron
+    const baseGrad = g.createLinearGradient(76, 326, 76, 376);
+    baseGrad.addColorStop(0, '#5a4b42');
+    baseGrad.addColorStop(0.28, '#3f332c');
+    baseGrad.addColorStop(1, '#261d18');
+    g.fillStyle = baseGrad;
+    roundRectPath(g, 76, 326, 268, 48, 4);
+    g.fill();
+
+    // Hearth base brick courses
+    g.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(76, 344);
+    g.lineTo(344, 344);
+    for (let x = 122; x < 330; x += 50) {
+      g.moveTo(x, 326);
+      g.lineTo(x, 344);
+      g.moveTo(x + 25, 344);
+      g.lineTo(x + 25, 374);
+    }
+    g.stroke();
+
+    // Shadow grounded below hearth base
+    g.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    g.fillRect(72, 372, 276, 8);
+  }
+
+  function drawBellowsFrameBack(g) {
+    // Timber A-frame supporting the bellows body
+    g.fillStyle = '#2d1e14';
+    // Left vertical leg
+    g.fillRect(390, 276, 14, 92);
+    // Right vertical leg
+    g.fillRect(542, 266, 14, 102);
+    // Cross brace
+    g.fillRect(384, 336, 178, 12);
+    // Ground shadows
+    g.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    g.beginPath();
+    g.ellipse(474, 370, 120, 12, 0, 0, Math.PI * 2);
+    g.fill();
+    // Hanging rope bracket on ceiling beam
+    g.fillStyle = '#3b332f';
+    g.fillRect(606, 62, 10, 14);
+  }
+
+  function drawQuenchingTrough(g, x, y) {
+    // Ground shadow
+    g.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    g.beginPath();
+    g.ellipse(x + 56, y + 48, 62, 12, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Barrel staves body
+    const woodGrad = g.createLinearGradient(x, y, x + 112, y);
+    woodGrad.addColorStop(0, '#2c1c12');
+    woodGrad.addColorStop(0.5, '#4b311f');
+    woodGrad.addColorStop(1, '#27180f');
+    g.fillStyle = woodGrad;
+    roundRectPath(g, x, y, 112, 48, 6);
+    g.fill();
+
+    // Vertical stave seams
+    g.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    g.lineWidth = 2;
+    for (let sx = x + 18; sx < x + 104; sx += 18) {
+      g.beginPath();
+      g.moveTo(sx, y + 4);
+      g.lineTo(sx, y + 46);
+      g.stroke();
+    }
+
+    // Iron hoops
+    g.fillStyle = '#262322';
+    g.fillRect(x - 2, y + 12, 116, 6);
+    g.fillRect(x - 2, y + 34, 116, 6);
+
+    // Top rim oval
+    g.fillStyle = '#3a2517';
+    g.beginPath();
+    g.ellipse(x + 56, y + 4, 56, 12, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  function drawCharcoalCrate(g, x, y) {
+    // Shadow
+    g.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    g.fillRect(x - 4, y + 54, 72, 10);
+
+    // Crate wood body
+    g.fillStyle = '#3c2719';
+    roundRectPath(g, x, y + 12, 64, 46, 3);
+    g.fill();
+    g.strokeStyle = '#22150c';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // Horizontal slat lines
+    g.fillStyle = '#26180f';
+    g.fillRect(x, y + 27, 64, 3);
+    g.fillRect(x, y + 43, 64, 3);
+
+    // Mound of dark charcoal lumps on top
+    const lumps = [
+      [14, 12, 11],
+      [30, 8, 13],
+      [48, 12, 10],
+      [22, 15, 9],
+      [40, 14, 10],
+    ];
+    for (const [lx, ly, lr] of lumps) {
+      g.fillStyle = '#181515';
+      g.beginPath();
+      g.arc(x + lx, y + ly, lr, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = 'rgba(255, 160, 90, 0.14)';
+      g.beginPath();
+      g.arc(x + lx - 2, y + ly - 2, lr * 0.42, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.lineTo(x + w - rr, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rr);
+    c.lineTo(x + w, y + h - rr);
+    c.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    c.lineTo(x + rr, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rr);
+    c.lineTo(x, y + rr);
+    c.quadraticCurveTo(x, y, x + rr, y);
+    c.closePath();
+  }
+
+  // Interactive actions
+  function startGame() {
+    audio.unlock();
+    state.mode = MODE.PLAYING;
+    state.elapsed = 0;
+    state.score = 0;
+    state.temperature = START_TEMP;
+    state.stability = 100;
+    state.inOptimalZone = false;
+    state.failReason = '';
+    state.screenShake = 0;
+    state.flashAlpha = 0.18;
+    state.bellows.compression = 0;
+    state.bellows.velocity = 0;
+    state.bellows.cooldown = 0;
+    state.bellows.pumpCount = 0;
+    state.bellows.airPulse = 0;
+    state.player.x = 590;
+    state.player.y = 422;
+    state.player.vx = 0;
+    state.player.vy = 0;
+    state.player.facing = -1;
+    state.player.pumpAnim = 0;
+    updateControlLabels();
+    audio.playChime(440, 0.18, 0.08);
+  }
+
+  function togglePause() {
+    if (state.mode === MODE.PLAYING) {
+      state.mode = MODE.PAUSED;
+      updateControlLabels();
+    } else if (state.mode === MODE.PAUSED) {
+      state.mode = MODE.PLAYING;
+      updateControlLabels();
+    }
+  }
+
+  function toggleMute() {
+    audio.unlock();
+    audio.muted = !audio.muted;
+    updateControlLabels();
+  }
+
+  function updateControlLabels() {
+    muteLabel.textContent = audio.muted ? 'SFX OFF' : 'SFX ON';
+    muteBtn.classList.toggle('is-muted', audio.muted);
+    pauseLabel.textContent = state.mode === MODE.PAUSED ? 'RESUME' : 'PAUSE';
+    pauseBtn.style.visibility =
+      state.mode === MODE.PLAYING || state.mode === MODE.PAUSED ? 'visible' : 'hidden';
+  }
+
+  function triggerBellowsPump() {
+    if (state.mode !== MODE.PLAYING) return;
+    if (state.bellows.cooldown > 0) return;
+
+    audio.unlock();
+    state.bellows.compression = 1;
+    state.bellows.velocity = -2.2;
+    state.bellows.cooldown = 0.24;
+    state.bellows.pumpCount += 1;
+    state.bellows.airPulse = 1;
+
+    state.player.pumpAnim = 1;
+    state.player.facing = -1;
+
+    // Temperature surge from bellows oxygen blast
+    const surge = 92 + (state.temperature < TARGET_MIN ? 26 : 0);
+    state.temperature = clamp(state.temperature + surge, TEMP_MIN, TEMP_MAX);
+    state.screenShake = Math.min(7, state.screenShake + 3.8);
+
+    spawnAirPuff();
+    const burstCount = 12 + Math.floor(Math.random() * 6);
+    for (let i = 0; i < burstCount; i++) {
+      spawnEmber(false, true);
+    }
+
+    audio.playBellowsWhoosh(0.95 + Math.random() * 0.2);
+  }
+
+  // Event listeners
+  window.addEventListener('keydown', (e) => {
+    const code = e.code;
+    const navKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+    if (navKeys.includes(code)) {
+      e.preventDefault();
+    }
+
+    if (!input.keys.has(code)) {
+      input.justPressed.add(code);
+    }
+    input.keys.add(code);
+
+    if (code === 'KeyM') {
+      toggleMute();
+    } else if (code === 'KeyP' || code === 'Escape') {
+      if (state.mode === MODE.PLAYING || state.mode === MODE.PAUSED) {
+        togglePause();
+      }
+    } else if (code === 'Enter' || code === 'Space') {
+      if (state.mode === MODE.MENU || state.mode === MODE.GAMEOVER) {
+        startGame();
+      }
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    input.keys.delete(e.code);
+  });
+
+  window.addEventListener('blur', () => {
+    input.keys.clear();
+  });
+
+  function getCanvasCoords(evt) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((evt.clientX - rect.left) / rect.width) * WIDTH,
+      y: ((evt.clientY - rect.top) / rect.height) * HEIGHT,
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.focus();
+    audio.unlock();
+    const pt = getCanvasCoords(e);
+    input.pointerX = pt.x;
+    input.pointerY = pt.y;
+
+    if (state.mode === MODE.MENU || state.mode === MODE.GAMEOVER) {
+      startGame();
+      return;
+    }
+
+    if (state.mode === MODE.PAUSED) {
+      togglePause();
+      return;
+    }
+
+    if (state.mode === MODE.PLAYING) {
+      // Clicking bellows or nearby area pumps the bellows directly
+      const distToBellows = Math.hypot(pt.x - 498, pt.y - 294);
+      if (distToBellows < 165) {
+        triggerBellowsPump();
+      } else if (state.player.nearBellows && pt.y > 120) {
+        triggerBellowsPump();
+      } else {
+        // Gentle nudge facing toward click
+        state.player.facing = pt.x >= state.player.x ? 1 : -1;
+      }
+    }
+  });
+
+  muteBtn.addEventListener('click', () => {
+    toggleMute();
+    canvas.focus();
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    togglePause();
+    canvas.focus();
+  });
+
+  // Update simulation
+  function update(dt) {
+    state.time += dt;
+    state.flashAlpha = Math.max(0, state.flashAlpha - dt * 0.9);
+    state.screenShake = Math.max(0, state.screenShake - dt * 18);
+
+    // Update ambient dust motes even on menu/pause? Keep moving in menu & playing
+    if (state.mode !== MODE.PAUSED) {
+      updateAmbientParticles(dt);
+    }
+
+    if (state.mode === MODE.MENU) {
+      // Gentle living forge idle pulse on title screen
+      state.temperature = 890 + Math.sin(state.time * 0.9) * 95;
+      state.bellows.compression = (Math.sin(state.time * 1.4) * 0.5 + 0.5) * 0.35;
+      state.player.breathPhase += dt * 2.2;
+      state.player.facing = -1;
+      state.player.nearBellows = true;
+      input.justPressed.clear();
+      return;
+    }
+
+    if (state.mode === MODE.PAUSED || state.mode === MODE.GAMEOVER) {
+      input.justPressed.clear();
+      return;
+    }
+
+    // --- PLAYING STATE ---
+    state.elapsed += dt;
+
+    // 1. Player Movement
+    let moveX = 0;
+    let moveY = 0;
+    if (input.keys.has('ArrowLeft') || input.keys.has('KeyA')) moveX -= 1;
+    if (input.keys.has('ArrowRight') || input.keys.has('KeyD')) moveX += 1;
+    if (input.keys.has('ArrowUp') || input.keys.has('KeyW')) moveY -= 1;
+    if (input.keys.has('ArrowDown') || input.keys.has('KeyS')) moveY += 1;
+
+    if (moveX !== 0 && moveY !== 0) {
+      const inv = 1 / Math.SQRT2;
+      moveX *= inv;
+      moveY *= inv;
+    }
+
+    const p = state.player;
+    const targetVx = moveX * p.speedX;
+    const targetVy = moveY * p.speedY;
+    p.vx = lerp(p.vx, targetVx, clamp(dt * 12, 0, 1));
+    p.vy = lerp(p.vy, targetVy, clamp(dt * 12, 0, 1));
+
+    p.x = clamp(p.x + p.vx * dt, FLOOR_BOUNDS.minX, FLOOR_BOUNDS.maxX);
+    p.y = clamp(p.y + p.vy * dt, FLOOR_BOUNDS.minY, FLOOR_BOUNDS.maxY);
+
+    const speed = Math.hypot(p.vx, p.vy);
+    if (moveX !== 0) {
+      p.facing = moveX > 0 ? 1 : -1;
+    }
+
+    if (speed > 20) {
+      p.walkPhase += dt * (8 + (speed / p.speedX) * 4.5);
+      p.stepDustTimer -= dt;
+      if (p.stepDustTimer <= 0) {
+        spawnFloorDust(p.x, p.y, p.facing);
+        p.stepDustTimer = 0.22;
+      }
+    } else {
+      p.breathPhase += dt * 2.6;
+    }
+
+    p.pumpAnim = Math.max(0, p.pumpAnim - dt * 3.8);
+
+    // Distance check to bellows handle zone
+    const distToBellows = Math.hypot(p.x - BELLOWS.interactX, (p.y - BELLOWS.interactY) * 1.15);
+    p.nearBellows = distToBellows <= BELLOWS.interactRadius;
+
+    // 2. Bellows Input & Spring Physics
+    state.bellows.cooldown = Math.max(0, state.bellows.cooldown - dt);
+    state.bellows.airPulse = Math.max(0, state.bellows.airPulse - dt * 2.6);
+
+    if (
+      (input.justPressed.has('Space') || input.justPressed.has('KeyE')) &&
+      p.nearBellows
+    ) {
+      triggerBellowsPump();
+    }
+
+    // Spring-return bellows smoothly back to expanded position
+    if (state.bellows.compression > 0) {
+      state.bellows.compression = Math.max(0, state.bellows.compression - dt * 2.15);
+    }
+
+    // 3. Forge Temperature & Pyrometer Scoring Logic
+    const coolingBase = 52 + (state.temperature - TEMP_MIN) * 0.055;
+    state.temperature = clamp(state.temperature - coolingBase * dt, TEMP_MIN, TEMP_MAX);
+
+    const wasOptimal = state.inOptimalZone;
+    state.inOptimalZone =
+      state.temperature >= state.targetMin && state.temperature <= state.targetMax;
+
+    if (state.inOptimalZone) {
+      if (!wasOptimal) {
+        audio.playChime(587, 0.14, 0.05);
+      }
+      state.score += dt * 25;
+      state.stability = clamp(state.stability + dt * 5.5, 0, 100);
+    } else if (state.temperature > OVERHEAT_WARN) {
+      const severity = (state.temperature - OVERHEAT_WARN) / (TEMP_MAX - OVERHEAT_WARN);
+      state.stability -= dt * (11 + severity * 20);
+      if (state.stability <= 0) {
+        triggerGameOver('FORGE OVERHEATED');
+      }
+    } else if (state.temperature < FREEZE_WARN) {
+      const severity = (FREEZE_WARN - state.temperature) / (FREEZE_WARN - TEMP_MIN);
+      state.stability -= dt * (9 + severity * 16);
+      if (state.stability <= 0) {
+        triggerGameOver('EMBERS EXTINGUISHED');
+      }
+    } else {
+      // Mild warm drift zone keeps gameplay welcoming
+      state.score += dt * 4;
+      state.stability = clamp(state.stability + dt * 1.2, 0, 100);
+    }
+
+    input.justPressed.clear();
+  }
+
+  function triggerGameOver(reason) {
+    state.stability = 0;
+    state.mode = MODE.GAMEOVER;
+    state.failReason = reason;
+    state.screenShake = 9;
+    state.flashAlpha = 0.28;
+    if (state.score > state.highScore) {
+      state.highScore = Math.floor(state.score);
+      saveHighScore(state.highScore);
+    }
+    updateControlLabels();
+    audio.playEndTone(false);
+  }
+
+  function updateAmbientParticles(dt) {
+    const heatNorm = clamp((state.temperature - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1);
+
+    // Spawn rising embers proportional to forge heat
+    if (Math.random() < dt * (7 + heatNorm * 22)) {
+      spawnEmber(false, false);
+    }
+    for (let i = state.embers.length - 1; i >= 0; i--) {
+      const e = state.embers[i];
+      e.life += dt;
+      e.x += e.vx * dt + Math.sin(state.time * 6 + e.hueShift * 10) * 12 * dt;
+      e.y += e.vy * dt;
+      e.vx *= 0.985;
+      if (e.life >= e.maxLife || e.y < 140) {
+        state.embers.splice(i, 1);
+      }
+    }
+
+    // Smoke wisps rising into hood
+    if (Math.random() < dt * (4 + (1 - heatNorm) * 4)) {
+      spawnSmoke(false);
+    }
+    for (let i = state.smoke.length - 1; i >= 0; i--) {
+      const s = state.smoke[i];
+      s.life += dt;
+      s.x += s.vx * dt + Math.sin(state.time * 1.5 + i) * 6 * dt;
+      s.y += s.vy * dt;
+      s.r += s.growth * dt;
+      if (s.life >= s.maxLife || s.y < 20) {
+        state.smoke.splice(i, 1);
+      }
+    }
+
+    // Workshop floating dust motes
+    for (const d of state.dustMotes) {
+      d.x += d.vx * dt + Math.sin(state.time + d.phase) * 8 * dt;
+      d.y += d.vy * dt;
+      if (d.y < 52) {
+        d.y = HEIGHT - 28;
+        d.x = Math.random() * WIDTH;
+      }
+      if (d.x < -10) d.x = WIDTH + 10;
+      if (d.x > WIDTH + 10) d.x = -10;
+    }
+
+    // Bellows air stream particles
+    for (let i = state.airStream.length - 1; i >= 0; i--) {
+      const a = state.airStream[i];
+      a.life += dt;
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+      a.r += dt * 10;
+      if (a.life >= a.maxLife) {
+        state.airStream.splice(i, 1);
+      }
+    }
+
+    // Player footstep dust puffs
+    for (let i = state.floorDust.length - 1; i >= 0; i--) {
+      const fd = state.floorDust[i];
+      fd.life += dt;
+      fd.x += fd.vx * dt;
+      fd.y += fd.vy * dt;
+      fd.r += dt * 8;
+      if (fd.life >= fd.maxLife) {
+        state.floorDust.splice(i, 1);
+      }
+    }
+  }
+
+  // Rendering pipeline
+  function render() {
+    ctx.save();
+
+    // Subtle micro screen shake when pumping bellows / overheating
+    if (state.screenShake > 0.1) {
+      const sx = (Math.random() - 0.5) * state.screenShake;
+      const sy = (Math.random() - 0.5) * state.screenShake;
+      ctx.translate(sx, sy);
+    }
+
+    // 1. Pre-rendered static blacksmith bellows room
+    ctx.drawImage(bgCanvas, 0, 0);
+
+    // 2. Dynamic forge light glow wash over walls & flagstones
+    const heatNorm = clamp((state.temperature - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1);
+    const flicker =
+      Math.sin(state.time * 13.7) * 0.04 +
+      Math.sin(state.time * 27.3) * 0.025 +
+      state.bellows.airPulse * 0.18;
+    const glowPower = clamp(0.18 + heatNorm * 0.68 + flicker, 0.12, 1.0);
+
+    drawForgeAmbientGlow(ctx, glowPower, heatNorm);
+
+    // 3. Water shimmer inside quenching trough
+    drawQuenchWater(ctx, 718, 336, glowPower);
+
+    // 4. Firebox coals, flames, smoke wisps & rising embers
+    drawFireboxContents(ctx, heatNorm, glowPower);
+
+    // 5. Giant leather bellows (animated compression + rope lever + tuyere air blast)
+    drawAnimatedBellows(ctx, state.bellows.compression, glowPower);
+
+    // 6. Air stream blast particles
+    drawAirStream(ctx);
+
+    // 7. Hanging oil lantern (gently swinging from beam)
+    drawHangingLantern(ctx, 700, 64);
+
+    // 8. Footstep dust puffs
+    drawFloorDust(ctx);
+
+    // 9. Depth-sorted foreground entities: Player Sprite & Anvil on Oak Stump
+    const anvilY = 446;
+    if (state.player.y < anvilY) {
+      drawPlayerSprite(ctx, state.player, glowPower, heatNorm);
+      drawAnvilAssembly(ctx, 766, anvilY, glowPower);
+    } else {
+      drawAnvilAssembly(ctx, 766, anvilY, glowPower);
+      drawPlayerSprite(ctx, state.player, glowPower, heatNorm);
+    }
+
+    // 10. Floating workshop dust motes
+    drawDustMotes(ctx, glowPower);
+
+    // 11. Subtle diegetic vignette + overheating tint
+    drawAtmosphereOverlay(ctx, heatNorm);
+
+    // 12. Diegetic bellows interact prompt during gameplay
+    if (state.mode === MODE.PLAYING && state.player.nearBellows) {
+      drawBellowsPrompt(ctx);
+    }
+
+    // 13. Brass Ember Pyrometer gauge & compact status plaque
+    drawPyrometerGauge(ctx, heatNorm);
+    drawStatusPlaque(ctx);
+
+    // 14. Modal overlays for Menu, Paused, and Game Over
+    if (state.mode === MODE.MENU) {
+      drawMenuOverlay(ctx);
+    } else if (state.mode === MODE.PAUSED) {
+      drawPausedOverlay(ctx);
+    } else if (state.mode === MODE.GAMEOVER) {
+      drawGameOverOverlay(ctx);
+    }
+
+    // Brief warm screen flash on start/gameover
+    if (state.flashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 165, 80, ${state.flashAlpha})`;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    }
+
+    ctx.restore();
+  }
+
+  function drawForgeAmbientGlow(g, glowPower, heatNorm) {
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+
+    // Warm wall & room illumination radiating out from hearth
+    const roomGrad = g.createRadialGradient(
+      HEARTH.centerX,
+      HEARTH.fireY - 6,
+      20,
+      HEARTH.centerX + 40,
+      HEARTH.fireY + 20,
+      460
+    );
+    const r = 255;
+    const gr = Math.floor(lerp(90, 148, heatNorm));
+    const b = Math.floor(lerp(24, 52, heatNorm));
+    roomGrad.addColorStop(0, `rgba(${r}, ${gr + 35}, ${b + 35}, ${0.28 * glowPower})`);
+    roomGrad.addColorStop(0.32, `rgba(${r}, ${gr}, ${b}, ${0.18 * glowPower})`);
+    roomGrad.addColorStop(0.7, `rgba(215, 72, 20, ${0.07 * glowPower})`);
+    roomGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = roomGrad;
+    g.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Flagstone bounce pool right beneath forge opening
+    const floorPool = g.createRadialGradient(
+      HEARTH.centerX + 12,
+      392,
+      14,
+      HEARTH.centerX + 20,
+      412,
+      250
+    );
+    floorPool.addColorStop(0, `rgba(255, 138, 46, ${0.32 * glowPower})`);
+    floorPool.addColorStop(0.55, `rgba(220, 74, 18, ${0.12 * glowPower})`);
+    floorPool.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = floorPool;
+    g.beginPath();
+    g.ellipse(HEARTH.centerX + 20, 412, 260, 76, 0, 0, Math.PI * 2);
+    g.fill();
+
+    g.restore();
+  }
+
+  function drawQuenchWater(g, x, y, glowPower) {
+    const cx = x + 56;
+    const cy = y + 4;
+    const waterGrad = g.createRadialGradient(cx - 10, cy, 4, cx, cy, 50);
+    waterGrad.addColorStop(0, '#2c485c');
+    waterGrad.addColorStop(0.7, '#162733');
+    waterGrad.addColorStop(1, '#0c151c');
+    g.fillStyle = waterGrad;
+    g.beginPath();
+    g.ellipse(cx, cy, 48, 8.5, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Subtle warm forge reflection ripple
+    const rippleOffset = Math.sin(state.time * 2.5) * 4;
+    g.strokeStyle = `rgba(255, 156, 74, ${0.18 + glowPower * 0.25})`;
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.ellipse(cx - 12 + rippleOffset * 0.3, cy, 18 + rippleOffset * 0.4, 3.2, 0, 0, Math.PI * 2);
+    g.stroke();
+  }
+
+  function drawFireboxContents(g, heatNorm, glowPower) {
+    // 1. Rising dark soot smoke inside hood
+    for (const s of state.smoke) {
+      const t = s.life / s.maxLife;
+      const alpha = s.alpha * Math.sin(t * Math.PI) * (0.75 + (1 - heatNorm) * 0.35);
+      g.fillStyle = `rgba(46, 36, 32, ${alpha})`;
+      g.beginPath();
+      g.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 2. Intense core firebox backlight
+    const coreGrad = g.createRadialGradient(
+      HEARTH.centerX,
+      HEARTH.fireY + 6,
+      10,
+      HEARTH.centerX,
+      HEARTH.fireY - 10,
+      92
+    );
+    coreGrad.addColorStop(0, `rgba(255, 240, 175, ${0.35 + glowPower * 0.5})`);
+    coreGrad.addColorStop(0.42, `rgba(255, 118, 28, ${0.22 + glowPower * 0.48})`);
+    coreGrad.addColorStop(1, 'rgba(180, 40, 10, 0)');
+    g.fillStyle = coreGrad;
+    g.fillRect(136, 200, 148, 132);
+
+    // 3. Layered animated forge flames
+    const flameCount = 7;
+    for (let i = 0; i < flameCount; i++) {
+      const frac = i / (flameCount - 1);
+      const fx = HEARTH.leftX + 34 + frac * (HEARTH.rightX - HEARTH.leftX - 68);
+      const wave = Math.sin(state.time * (8.5 + i * 1.1) + i * 2.1);
+      const h = (26 + heatNorm * 60 + state.bellows.airPulse * 28) * (0.75 + Math.sin(frac * Math.PI) * 0.52) + wave * 9;
+      const w = 16 + heatNorm * 12;
+
+      // Outer orange tongue
+      g.fillStyle = `rgba(255, 102, 20, ${0.52 + heatNorm * 0.34})`;
+      g.beginPath();
+      g.moveTo(fx - w, HEARTH.fireY + 12);
+      g.quadraticCurveTo(fx - w * 0.35 + wave * 5, HEARTH.fireY - h * 0.6, fx + wave * 7, HEARTH.fireY - h);
+      g.quadraticCurveTo(fx + w * 0.45 + wave * 4, HEARTH.fireY - h * 0.5, fx + w, HEARTH.fireY + 12);
+      g.closePath();
+      g.fill();
+
+      // Inner yellow-white flame core
+      g.fillStyle = `rgba(255, 224, 112, ${0.38 + heatNorm * 0.52})`;
+      g.beginPath();
+      g.moveTo(fx - w * 0.52, HEARTH.fireY + 12);
+      g.quadraticCurveTo(fx + wave * 3, HEARTH.fireY - h * 0.38, fx + wave * 4, HEARTH.fireY - h * 0.68);
+      g.quadraticCurveTo(fx + w * 0.3, HEARTH.fireY - h * 0.32, fx + w * 0.52, HEARTH.fireY + 12);
+      g.closePath();
+      g.fill();
+    }
+
+    // 4. Glowing bed of coals & ember chunks
+    for (let i = 0; i < 16; i++) {
+      const cx = HEARTH.leftX + 22 + (i / 15) * (HEARTH.rightX - HEARTH.leftX - 44);
+      const cy = HEARTH.baseY - 12 - (i % 3) * 5;
+      const rad = 11 + (i % 4) * 3;
+      const pulse = 0.72 + Math.sin(state.time * 4.8 + i * 1.7) * 0.28;
+      const hot = heatNorm * pulse;
+
+      // Dark coal silhouette
+      g.fillStyle = '#1b0d09';
+      g.beginPath();
+      g.ellipse(cx, cy, rad, rad * 0.62, 0, 0, Math.PI * 2);
+      g.fill();
+
+      // Incandescent coal face
+      const cRed = Math.floor(lerp(95, 255, hot));
+      const cGreen = Math.floor(lerp(24, 198, Math.pow(hot, 1.3)));
+      const cBlue = Math.floor(lerp(12, 82, Math.pow(hot, 2.1)));
+      g.fillStyle = `rgb(${cRed}, ${cGreen}, ${cBlue})`;
+      g.beginPath();
+      g.ellipse(cx, cy + 1, rad * 0.68, rad * 0.36, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 5. Rising glowing ember sparks
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (const e of state.embers) {
+      const t = e.life / e.maxLife;
+      const alpha = (1 - t) * (0.55 + heatNorm * 0.45);
+      g.fillStyle =
+        e.hueShift > 0.45
+          ? `rgba(255, 210, 96, ${alpha})`
+          : `rgba(255, 114, 34, ${alpha})`;
+      g.beginPath();
+      g.arc(e.x, e.y, e.size * (1 - t * 0.35), 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  }
+
+  function drawAnimatedBellows(g, compression, glowPower) {
+    // compression: 0 (expanded tall) -> 1 (squeezed flat)
+    const spreadTop = lerp(42, 16, compression);
+    const spreadBottom = lerp(32, 14, compression);
+
+    const nozzleX = BELLOWS.nozzleX;
+    const nozzleY = BELLOWS.nozzleY;
+    const bodyLeftX = 354;
+    const bodyRightX = 592;
+    const centerY = 282;
+
+    const topBackY = centerY - spreadTop - 16;
+    const botBackY = centerY + spreadBottom + 8;
+    const topFrontY = nozzleY - lerp(12, 7, compression);
+    const botFrontY = nozzleY + lerp(12, 7, compression);
+
+    // 1. Iron tuyere pipe nozzle entering forge wall
+    const pipeGrad = g.createLinearGradient(nozzleX, nozzleY - 12, nozzleX, nozzleY + 12);
+    pipeGrad.addColorStop(0, '#5a504b');
+    pipeGrad.addColorStop(0.5, '#332d2b');
+    pipeGrad.addColorStop(1, '#1a1615');
+    g.fillStyle = pipeGrad;
+    g.beginPath();
+    g.moveTo(nozzleX - 6, nozzleY - 9);
+    g.lineTo(bodyLeftX + 6, nozzleY - 15);
+    g.lineTo(bodyLeftX + 6, nozzleY + 15);
+    g.lineTo(nozzleX - 6, nozzleY + 9);
+    g.closePath();
+    g.fill();
+
+    // Brass nozzle collar band
+    g.fillStyle = '#a87834';
+    g.fillRect(bodyLeftX - 4, nozzleY - 17, 11, 34);
+    g.fillStyle = '#d9ad5b';
+    g.fillRect(bodyLeftX - 3, nozzleY - 16, 3, 32);
+
+    // 2. Accordion-pleated oiled leather chamber
+    const folds = 4;
+    for (let f = 0; f < folds; f++) {
+      const f0 = f / folds;
+      const f1 = (f + 1) / folds;
+      const yTop0 = lerp(topFrontY, topBackY, 0);
+      const yTop1 = lerp(topBackY, botBackY, f0);
+      const yTop2 = lerp(topBackY, botBackY, f1);
+      const midIn = (yTop1 + yTop2) / 2;
+      const pinchX = lerp(bodyRightX - 18, bodyRightX - 4, compression);
+
+      const leatherGrad = g.createLinearGradient(bodyLeftX, yTop1, bodyRightX, yTop2);
+      leatherGrad.addColorStop(0, f % 2 === 0 ? '#5c311f' : '#432215');
+      leatherGrad.addColorStop(1, f % 2 === 0 ? '#3f2014' : '#2d160d');
+      g.fillStyle = leatherGrad;
+
+      g.beginPath();
+      g.moveTo(bodyLeftX, lerp(topFrontY, botFrontY, f0));
+      g.lineTo(bodyRightX - 10, yTop1);
+      g.lineTo(pinchX, midIn);
+      g.lineTo(bodyRightX - 10, yTop2);
+      g.lineTo(bodyLeftX, lerp(topFrontY, botFrontY, f1));
+      g.closePath();
+      g.fill();
+
+      // Subtle warm highlight along ridge facing forge
+      g.strokeStyle = `rgba(255, 162, 86, ${0.12 + glowPower * 0.14})`;
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(bodyLeftX + 4, lerp(topFrontY, botFrontY, f0) + 1);
+      g.lineTo(bodyRightX - 12, yTop1 + 1);
+      g.stroke();
+
+      void yTop0;
+    }
+
+    // 3. Lower fixed oak paddle board
+    g.fillStyle = '#4e311d';
+    g.beginPath();
+    g.moveTo(bodyLeftX - 2, botFrontY);
+    g.lineTo(bodyRightX + 4, botBackY);
+    g.lineTo(bodyRightX + 4, botBackY + 12);
+    g.lineTo(bodyLeftX - 2, botFrontY + 9);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#24150c';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // 4. Upper moving oak paddle board
+    g.fillStyle = '#694227';
+    g.beginPath();
+    g.moveTo(bodyLeftX - 2, topFrontY - 9);
+    g.lineTo(bodyRightX + 4, topBackY - 12);
+    g.lineTo(bodyRightX + 4, topBackY);
+    g.lineTo(bodyLeftX - 2, topFrontY);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#2a180d';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // Forged rivets along upper & lower boards
+    g.fillStyle = '#d3a95e';
+    for (let i = 0; i < 6; i++) {
+      const t = 0.14 + (i / 5) * 0.78;
+      const rx = lerp(bodyLeftX, bodyRightX, t);
+      const ryTop = lerp(topFrontY - 4, topBackY - 6, t);
+      const ryBot = lerp(botFrontY + 4, botBackY + 6, t);
+      g.beginPath();
+      g.arc(rx, ryTop, 2.1, 0, Math.PI * 2);
+      g.arc(rx, ryBot, 2.1, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 5. Rear wooden pump handle lever & ceiling pull rope
+    const handleTipX = 626;
+    const handleTipY = topBackY + lerp(-12, 26, compression);
+
+    // Overhead pivot rope from ceiling beam down to handle
+    g.strokeStyle = '#b9935a';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(611, 74);
+    g.lineTo(handleTipX - 4, handleTipY - 4);
+    g.stroke();
+
+    // Vertical grip tassel dangling toward player reach
+    const cordBottomY = handleTipY + 66;
+    g.strokeStyle = '#a67f4a';
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.moveTo(handleTipX, handleTipY);
+    g.lineTo(handleTipX, cordBottomY);
+    g.stroke();
+
+    // Turned wooden grip knob at end of pull rope
+    g.fillStyle = state.player.nearBellows && state.mode === MODE.PLAYING ? '#e2a84b' : '#7d502e';
+    roundRectPath(g, handleTipX - 7, cordBottomY - 2, 14, 26, 6);
+    g.fill();
+    g.strokeStyle = '#24140b';
+    g.lineWidth = 1.8;
+    g.stroke();
+
+    // Wooden handle peg protruding from upper paddle
+    g.fillStyle = '#5a361e';
+    roundRectPath(g, bodyRightX - 2, topBackY - 11, 38, 12, 5);
+    g.fill();
+    g.strokeStyle = '#26150c';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    // Subtle warm rim glow on front oak edge near forge
+    g.strokeStyle = `rgba(255, 174, 96, ${0.18 + glowPower * 0.28})`;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(bodyLeftX - 1, topFrontY - 8);
+    g.lineTo(bodyLeftX + 68, lerp(topFrontY - 8, topBackY - 11, 0.28));
+    g.stroke();
+  }
+
+  function drawAirStream(g) {
+    for (const a of state.airStream) {
+      const t = a.life / a.maxLife;
+      const alpha = (1 - t) * 0.42;
+      g.fillStyle = `rgba(255, 232, 198, ${alpha})`;
+      g.beginPath();
+      g.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  function drawHangingLantern(g, pivotX, pivotY) {
+    const sway = Math.sin(state.time * 1.45) * 0.06;
+    g.save();
+    g.translate(pivotX, pivotY);
+    g.rotate(sway);
+
+    // Chain link rod
+    g.strokeStyle = '#2f2b29';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(0, 48);
+    g.stroke();
+
+    // Soft warm lantern aura
+    const glow = g.createRadialGradient(0, 68, 4, 0, 68, 92);
+    glow.addColorStop(0, 'rgba(255, 198, 102, 0.32)');
+    glow.addColorStop(0.45, 'rgba(255, 146, 56, 0.10)');
+    glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = glow;
+    g.beginPath();
+    g.arc(0, 68, 92, 0, Math.PI * 2);
+    g.fill();
+
+    // Iron lantern cap
+    g.fillStyle = '#262120';
+    g.beginPath();
+    g.moveTo(-14, 54);
+    g.lineTo(0, 44);
+    g.lineTo(14, 54);
+    g.closePath();
+    g.fill();
+
+    // Glass warm lamp core
+    g.fillStyle = '#ffcf70';
+    roundRectPath(g, -9, 54, 18, 22, 3);
+    g.fill();
+
+    // Iron cage bars
+    g.strokeStyle = '#231e1d';
+    g.lineWidth = 2;
+    g.strokeRect(-9, 54, 18, 22);
+    g.beginPath();
+    g.moveTo(0, 54);
+    g.lineTo(0, 76);
+    g.stroke();
+
+    // Base plate
+    g.fillStyle = '#25201f';
+    roundRectPath(g, -12, 76, 24, 6, 2);
+    g.fill();
+
+    g.restore();
+  }
+
+  function drawAnvilAssembly(g, x, y, glowPower) {
+    // Contact shadow on flagstones
+    g.fillStyle = 'rgba(0, 0, 0, 0.52)';
+    g.beginPath();
+    g.ellipse(x, y + 6, 56, 15, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Banded oak stump base
+    const stumpGrad = g.createLinearGradient(x - 36, y - 50, x + 36, y - 50);
+    stumpGrad.addColorStop(0, '#2a1a10');
+    stumpGrad.addColorStop(0.5, '#4c3220');
+    stumpGrad.addColorStop(1, '#23150c');
+    g.fillStyle = stumpGrad;
+    roundRectPath(g, x - 34, y - 48, 68, 52, 6);
+    g.fill();
+
+    // Iron banding hoops around stump
+    g.fillStyle = '#222020';
+    g.fillRect(x - 35, y - 34, 70, 6);
+    g.fillRect(x - 35, y - 14, 70, 6);
+
+    // Forged steel anvil body
+    const anvilGrad = g.createLinearGradient(x - 54, y - 82, x + 54, y - 46);
+    anvilGrad.addColorStop(0, '#5d5958');
+    anvilGrad.addColorStop(0.45, '#3b3737');
+    anvilGrad.addColorStop(1, '#1d1b1c');
+    g.fillStyle = anvilGrad;
+
+    // Foot
+    g.beginPath();
+    g.moveTo(x - 28, y - 46);
+    g.lineTo(x + 28, y - 46);
+    g.lineTo(x + 18, y - 62);
+    g.lineTo(x - 18, y - 62);
+    g.closePath();
+    g.fill();
+
+    // Waist & flat working face
+    g.beginPath();
+    g.moveTo(x - 18, y - 62);
+    g.lineTo(x + 18, y - 62);
+    g.lineTo(x + 36, y - 70);
+    g.lineTo(x + 38, y - 82);
+    g.lineTo(x - 26, y - 82);
+    g.quadraticCurveTo(x - 58, y - 79, x - 64, y - 72);
+    g.quadraticCurveTo(x - 42, y - 67, x - 18, y - 62);
+    g.closePath();
+    g.fill();
+
+    // Crisp forged face rim highlight catching forge light
+    g.strokeStyle = `rgba(255, 198, 134, ${0.24 + glowPower * 0.36})`;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(x - 58, y - 73);
+    g.quadraticCurveTo(x - 36, y - 81, x - 20, y - 81);
+    g.lineTo(x + 36, y - 81);
+    g.stroke();
+
+    // Resting forged bar on anvil face (subtle glow if forge is hot)
+    const barHeat = clamp((state.temperature - 520) / 720, 0, 1);
+    if (barHeat > 0.08) {
+      g.fillStyle = `rgb(${Math.floor(lerp(80, 255, barHeat))}, ${Math.floor(lerp(42, 136, barHeat))}, ${Math.floor(lerp(36, 48, barHeat))})`;
+      roundRectPath(g, x - 14, y - 86, 36, 5, 2);
+      g.fill();
+    }
+  }
+
+  function drawFloorDust(g) {
+    for (const fd of state.floorDust) {
+      const t = fd.life / fd.maxLife;
+      g.fillStyle = `rgba(148, 122, 102, ${(1 - t) * 0.35})`;
+      g.beginPath();
+      g.arc(fd.x, fd.y, fd.r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  // Articulated 2D Player Sprite (Blacksmith Apprentice / Pyrometer Operator)
+  function drawPlayerSprite(g, p, glowPower, heatNorm) {
+    const depthScale = 0.92 + ((p.y - FLOOR_BOUNDS.minY) / (FLOOR_BOUNDS.maxY - FLOOR_BOUNDS.minY)) * 0.16;
+    const speedNorm = clamp(Math.hypot(p.vx, p.vy) / p.speedX, 0, 1);
+    const isMoving = speedNorm > 0.08;
+
+    const bobY = isMoving
+      ? Math.abs(Math.sin(p.walkPhase)) * -5.5
+      : Math.sin(p.breathPhase) * -1.4;
+    const legSwing = isMoving ? Math.sin(p.walkPhase) * 11 : 0;
+    const armSwing = isMoving ? -Math.sin(p.walkPhase) * 9 : 0;
+    const lungeX = p.pumpAnim * 12;
+    const lungeTilt = p.pumpAnim * 0.14;
+
+    g.save();
+    g.translate(p.x, p.y);
+    g.scale(depthScale, depthScale);
+
+    // 1. Grounded contact shadow
+    g.fillStyle = 'rgba(0, 0, 0, 0.46)';
+    g.beginPath();
+    g.ellipse(0, 3, 25, 8.5, 0, 0, Math.PI * 2);
+    g.fill();
+
+    // Flip horizontally to match movement/facing direction
+    g.scale(p.facing, 1);
+    g.translate(lungeX, bobY);
+    g.rotate(lungeTilt);
+
+    // 2. Back leg & heavy cuffed boot
+    g.save();
+    g.translate(-5, -26);
+    g.rotate((-legSwing * Math.PI) / 180 * 2.1);
+    g.fillStyle = '#241f1e'; // wool trousers
+    roundRectPath(g, -6, 0, 12, 20, 4);
+    g.fill();
+    g.fillStyle = '#332016'; // cuffed boot
+    roundRectPath(g, -7, 16, 16, 11, 4);
+    g.fill();
+    g.fillStyle = '#1b110b'; // sole
+    g.fillRect(-7, 24, 17, 3);
+    g.restore();
+
+    // 3. Front leg & heavy cuffed boot
+    g.save();
+    g.translate(5, -26);
+    g.rotate((legSwing * Math.PI) / 180 * 2.1);
+    g.fillStyle = '#2d2624';
+    roundRectPath(g, -6, 0, 12, 20, 4);
+    g.fill();
+    g.fillStyle = '#40281b';
+    roundRectPath(g, -7, 16, 17, 11, 4);
+    g.fill();
+    g.fillStyle = '#1d120c';
+    g.fillRect(-7, 24, 18, 3);
+    g.restore();
+
+    // 4. Back arm (rolled linen sleeve)
+    g.save();
+    g.translate(-9, -56);
+    g.rotate((-armSwing * Math.PI) / 180 * 1.9 - p.pumpAnim * 0.55);
+    g.fillStyle = '#9c8a72';
+    roundRectPath(g, -5, 0, 10, 18, 4);
+    g.fill();
+    // Leather gauntlet glove
+    g.fillStyle = '#3c2519';
+    roundRectPath(g, -5, 16, 10, 12, 4);
+    g.fill();
+    g.restore();
+
+    // 5. Torso (cream/linen forge shirt)
+    g.fillStyle = '#c4ae90';
+    roundRectPath(g, -14, -62, 28, 34, 8);
+    g.fill();
+
+    // 6. Stitched heavy leather blacksmith apron
+    const apronGrad = g.createLinearGradient(-13, -58, 13, -20);
+    apronGrad.addColorStop(0, '#6e4226');
+    apronGrad.addColorStop(0.6, '#502e19');
+    apronGrad.addColorStop(1, '#361f11');
+    g.fillStyle = apronGrad;
+    g.beginPath();
+    g.moveTo(-10, -58);
+    g.lineTo(10, -58);
+    g.lineTo(15, -20);
+    g.lineTo(-14, -20);
+    g.closePath();
+    g.fill();
+
+    // Apron neck strap & brass belt buckle
+    g.strokeStyle = '#3b2113';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(-7, -58);
+    g.lineTo(-4, -64);
+    g.moveTo(7, -58);
+    g.lineTo(4, -64);
+    g.stroke();
+
+    // Waist belt
+    g.fillStyle = '#2d1a10';
+    g.fillRect(-14, -40, 28, 6);
+    g.fillStyle = '#d4a351';
+    roundRectPath(g, -4, -41, 8, 8, 2);
+    g.fill();
+
+    // Subtle pocket stitching on apron
+    g.strokeStyle = 'rgba(222, 174, 118, 0.32)';
+    g.lineWidth = 1;
+    g.strokeRect(-7, -32, 13, 9);
+
+    // 7. Head, hair, goggles & expression
+    g.save();
+    g.translate(0, -76);
+
+    // Neck
+    g.fillStyle = '#d19d77';
+    g.fillRect(-5, 9, 10, 8);
+
+    // Face
+    const faceGrad = g.createRadialGradient(4, -2, 2, 0, 0, 16);
+    faceGrad.addColorStop(0, '#e8b690');
+    faceGrad.addColorStop(1, '#c48d67');
+    g.fillStyle = faceGrad;
+    g.beginPath();
+    g.arc(0, 0, 13.5, 0, Math.PI * 2);
+    g.fill();
+
+    // Warm forge rim-light on front cheek facing hearth
+    g.strokeStyle = `rgba(255, 172, 92, ${0.28 + glowPower * 0.38})`;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(0, 0, 13.2, -0.45 * Math.PI, 0.35 * Math.PI);
+    g.stroke();
+
+    // Tousled dark hair / forge cap back
+    g.fillStyle = '#2a1d17';
+    g.beginPath();
+    g.arc(-2, -4, 13.2, Math.PI * 0.85, Math.PI * 2.08);
+    g.lineTo(9, -1);
+    g.quadraticCurveTo(-4, -9, -14, 1);
+    g.closePath();
+    g.fill();
+
+    // Crimson cloth forge bandana ribbon
+    g.fillStyle = '#993424';
+    g.beginPath();
+    g.ellipse(-1, -7, 13.5, 3.6, -0.06, 0, Math.PI * 2);
+    g.fill();
+    // Bandana trailing knot
+    g.beginPath();
+    g.moveTo(-13, -7);
+    g.lineTo(-22, -4);
+    g.lineTo(-19, 2);
+    g.lineTo(-12, -4);
+    g.closePath();
+    g.fill();
+
+    // Brass blacksmith goggles pushed up on forehead
+    g.fillStyle = '#b48238';
+    g.beginPath();
+    g.arc(2, -9.5, 5.2, 0, Math.PI * 2);
+    g.arc(10.5, -8.5, 4.6, 0, Math.PI * 2);
+    g.fill();
+    // Glass tinted lenses
+    g.fillStyle = '#4e7380';
+    g.beginPath();
+    g.arc(2, -9.5, 3.2, 0, Math.PI * 2);
+    g.arc(10.5, -8.5, 2.7, 0, Math.PI * 2);
+    g.fill();
+    // Tiny ember glint inside goggles
+    g.fillStyle = `rgba(255, 190, 96, ${0.4 + glowPower * 0.5})`;
+    g.beginPath();
+    g.arc(3.2, -10.5, 1.3, 0, Math.PI * 2);
+    g.arc(11.4, -9.3, 1.1, 0, Math.PI * 2);
+    g.fill();
+
+    // Eye & brow
+    g.fillStyle = '#1f1511';
+    g.beginPath();
+    g.ellipse(6.5, 0.5, 1.7, 2.3, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(7.1, -0.3, 0.7, 0, Math.PI * 2);
+    g.fill();
+
+    // Subtle soot smudge on cheek
+    g.fillStyle = 'rgba(42, 30, 26, 0.25)';
+    g.beginPath();
+    g.ellipse(3, 5.5, 3.4, 1.5, 0.2, 0, Math.PI * 2);
+    g.fill();
+
+    // Determined little smile
+    g.strokeStyle = '#6c3e26';
+    g.lineWidth = 1.4;
+    g.beginPath();
+    g.arc(6.5, 5.8, 3, 0.15 * Math.PI, 0.75 * Math.PI);
+    g.stroke();
+
+    g.restore();
+
+    // 8. Front arm holding Brass Ember Pyrometer Wand
+    g.save();
+    g.translate(10, -54);
+    const raiseAngle = p.pumpAnim > 0.05 ? -0.95 * p.pumpAnim - 0.18 : (armSwing * Math.PI) / 180 * 1.4 - 0.22;
+    g.rotate(raiseAngle);
+
+    // Rolled linen sleeve
+    g.fillStyle = '#d1bc9d';
+    roundRectPath(g, -5, 0, 10, 17, 4);
+    g.fill();
+
+    // Leather glove
+    g.fillStyle = '#4e2f1e';
+    roundRectPath(g, -5, 15, 11, 11, 4);
+    g.fill();
+
+    // Brass handheld Ember Pyrometer instrument / probe
+    g.fillStyle = '#8b5e25';
+    roundRectPath(g, 2, 16, 26, 5, 2);
+    g.fill();
+    g.fillStyle = '#d9ad5b';
+    g.fillRect(4, 17, 20, 1.8);
+
+    // Optical sensor lens glowing proportionally to forge heat
+    const lensColor =
+      heatNorm > 0.72 ? '#ff6933' : heatNorm > 0.45 ? '#ffd15c' : '#80c4d4';
+    g.fillStyle = lensColor;
+    g.beginPath();
+    g.arc(29, 18.5, 4.2, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = 'rgba(255, 255, 255, 0.7)';
+    g.beginPath();
+    g.arc(28, 17.3, 1.3, 0, Math.PI * 2);
+    g.fill();
+
+    g.restore();
+
+    // Rim highlight on front apron edge facing forge
+    g.strokeStyle = `rgba(255, 164, 86, ${0.18 + glowPower * 0.28})`;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(10, -56);
+    g.lineTo(14, -22);
+    g.stroke();
+
+    g.restore();
+  }
+
+  function drawDustMotes(g, glowPower) {
+    for (const d of state.dustMotes) {
+      const shimmer = 0.65 + Math.sin(state.time * 2.1 + d.phase) * 0.35;
+      g.fillStyle = `rgba(255, 212, 152, ${d.alpha * shimmer * (0.55 + glowPower * 0.45)})`;
+      g.beginPath();
+      g.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  function drawAtmosphereOverlay(g, heatNorm) {
+    // Cinematic warm workshop vignette
+    const vig = g.createRadialGradient(
+      WIDTH * 0.46,
+      HEIGHT * 0.52,
+      HEIGHT * 0.34,
+      WIDTH * 0.5,
+      HEIGHT * 0.5,
+      WIDTH * 0.68
+    );
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, 'rgba(8, 4, 3, 0.52)');
+    g.fillStyle = vig;
+    g.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Gentle overheat pulse warning border when furnace approaches critical
+    if (state.mode === MODE.PLAYING && state.temperature > OVERHEAT_WARN) {
+      const severity = clamp((state.temperature - OVERHEAT_WARN) / (TEMP_MAX - OVERHEAT_WARN), 0, 1);
+      const pulse = 0.55 + Math.sin(state.time * 10) * 0.45;
+      g.strokeStyle = `rgba(255, 66, 28, ${severity * 0.5 * pulse})`;
+      g.lineWidth = 10;
+      g.strokeRect(5, 5, WIDTH - 10, HEIGHT - 10);
+    } else if (state.mode === MODE.PLAYING && state.temperature < FREEZE_WARN) {
+      const severity = clamp((FREEZE_WARN - state.temperature) / (FREEZE_WARN - TEMP_MIN), 0, 1);
+      const pulse = 0.55 + Math.sin(state.time * 5.5) * 0.45;
+      g.strokeStyle = `rgba(98, 168, 224, ${severity * 0.4 * pulse})`;
+      g.lineWidth = 8;
+      g.strokeRect(4, 4, WIDTH - 8, HEIGHT - 8);
+    }
+    void heatNorm;
+  }
+
+  function drawBellowsPrompt(g) {
+    const bob = Math.sin(state.time * 5) * 3;
+    const x = 626;
+    const y = 212 + bob;
+
+    g.save();
+    g.fillStyle = 'rgba(20, 13, 10, 0.86)';
+    roundRectPath(g, x - 48, y - 16, 96, 28, 6);
+    g.fill();
+    g.strokeStyle = 'rgba(227, 185, 99, 0.82)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    g.font = 'bold 11px "Trebuchet MS", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#f6dfb2';
+    g.fillText('SPACE · PUMP', x, y - 1.5);
+    g.restore();
+  }
+
+  // Ornate riveted brass semicircular Ember Pyrometer gauge (top-left)
+  function drawPyrometerGauge(g, heatNorm) {
+    const cx = 114;
+    const cy = 104;
+    const radius = 64;
+
+    g.save();
+
+    // Mounting iron plate
+    g.fillStyle = 'rgba(18, 12, 9, 0.86)';
+    roundRectPath(g, 18, 16, 192, 106, 10);
+    g.fill();
+    g.strokeStyle = 'rgba(196, 146, 68, 0.72)';
+    g.lineWidth = 2;
+    g.stroke();
+
+    // Corner brass rivets
+    g.fillStyle = '#d9ad5b';
+    for (const [rx, ry] of [
+      [27, 25],
+      [201, 25],
+      [27, 113],
+      [201, 113],
+    ]) {
+      g.beginPath();
+      g.arc(rx, ry, 2.3, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Semicircular dial face
+    const faceGrad = g.createRadialGradient(cx, cy - 12, 8, cx, cy, radius + 6);
+    faceGrad.addColorStop(0, '#2e2119');
+    faceGrad.addColorStop(1, '#140e0b');
+    g.fillStyle = faceGrad;
+    g.beginPath();
+    g.arc(cx, cy - 6, radius, Math.PI, 0, false);
+    g.closePath();
+    g.fill();
+
+    // Helper: temperature to angle (PI = min/left, 0 = max/right)
+    const tempToAngle = (temp) =>
+      Math.PI + clamp((temp - TEMP_MIN) / (TEMP_MAX - TEMP_MIN), 0, 1) * Math.PI;
+
+    // Color zone arcs
+    const arcY = cy - 6;
+    const arcR = radius - 10;
+    g.lineWidth = 8;
+
+    // Cold blue zone
+    g.strokeStyle = 'rgba(92, 152, 204, 0.65)';
+    g.beginPath();
+    g.arc(cx, arcY, arcR, tempToAngle(TEMP_MIN), tempToAngle(FREEZE_WARN));
+    g.stroke();
+
+    // Warming amber zone
+    g.strokeStyle = 'rgba(208, 134, 52, 0.55)';
+    g.beginPath();
+    g.arc(cx, arcY, arcR, tempToAngle(FREEZE_WARN), tempToAngle(state.targetMin));
+    g.stroke();
+
+    // Optimal target sweet-spot band (bright glowing emerald-gold)
+    g.strokeStyle = state.inOptimalZone ? '#ffe066' : 'rgba(232, 188, 72, 0.85)';
+    g.lineWidth = 10;
+    g.beginPath();
+    g.arc(cx, arcY, arcR, tempToAngle(state.targetMin), tempToAngle(state.targetMax));
+    g.stroke();
+
+    // High amber transition
+    g.lineWidth = 8;
+    g.strokeStyle = 'rgba(244, 118, 40, 0.72)';
+    g.beginPath();
+    g.arc(cx, arcY, arcR, tempToAngle(state.targetMax), tempToAngle(OVERHEAT_WARN));
+    g.stroke();
+
+    // Critical overheat red zone
+    g.strokeStyle = 'rgba(228, 56, 36, 0.85)';
+    g.beginPath();
+    g.arc(cx, arcY, arcR, tempToAngle(OVERHEAT_WARN), tempToAngle(TEMP_MAX));
+    g.stroke();
+
+    // Brass dial rim
+    g.strokeStyle = '#c99746';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.arc(cx, arcY, radius, Math.PI, 0, false);
+    g.stroke();
+
+    // Tick marks
+    g.strokeStyle = 'rgba(242, 224, 186, 0.65)';
+    g.lineWidth = 1.5;
+    for (let i = 0; i <= 8; i++) {
+      const ang = Math.PI + (i / 8) * Math.PI;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(ang) * (arcR - 10), arcY + Math.sin(ang) * (arcR - 10));
+      g.lineTo(cx + Math.cos(ang) * (arcR - 4), arcY + Math.sin(ang) * (arcR - 4));
+      g.stroke();
+    }
+
+    // Dial needle with subtle heat tremor
+    const tremor = (Math.sin(state.time * 24) * 0.008 + Math.cos(state.time * 39) * 0.005) * (0.4 + heatNorm);
+    const needleAng = tempToAngle(state.temperature) + tremor;
+    g.save();
+    g.translate(cx, arcY);
+    g.rotate(needleAng);
+    g.strokeStyle = '#fff0cc';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.moveTo(-6, 0);
+    g.lineTo(arcR - 3, 0);
+    g.stroke();
+    g.fillStyle = '#e0632b';
+    g.beginPath();
+    g.arc(arcR - 6, 0, 2.5, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+
+    // Center brass pivot cap
+    g.fillStyle = '#d9ad5b';
+    g.beginPath();
+    g.arc(cx, arcY, 5.5, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#5a3a18';
+    g.beginPath();
+    g.arc(cx, arcY, 2.2, 0, Math.PI * 2);
+    g.fill();
+
+    // Label & live °C readout
+    g.font = 'bold 10px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#cbb188';
+    g.textAlign = 'left';
+    g.textBaseline = 'top';
+    g.fillText('EMBER PYROMETER', 32, 23);
+
+    const statusText =
+      state.temperature > OVERHEAT_WARN
+        ? 'CRITICAL'
+        : state.temperature < FREEZE_WARN
+          ? 'COLD'
+          : state.inOptimalZone
+            ? 'OPTIMAL'
+            : 'WARM';
+    const statusColor =
+      statusText === 'CRITICAL'
+        ? '#ff6b4a'
+        : statusText === 'COLD'
+          ? '#7ec0ee'
+          : statusText === 'OPTIMAL'
+            ? '#ffe066'
+            : '#f0b675';
+
+    g.textAlign = 'right';
+    g.fillStyle = statusColor;
+    g.fillText(statusText, 198, 23);
+
+    g.font = 'bold 16px "Consolas", "Courier New", monospace';
+    g.fillStyle = '#f8e6c6';
+    g.textAlign = 'center';
+    g.textBaseline = 'bottom';
+    g.fillText(`${Math.round(state.temperature)} °C`, cx, 117);
+
+    g.restore();
+  }
+
+  // Compact Score / Stability / Time plaque tucked under top-right controls
+  function drawStatusPlaque(g) {
+    if (state.mode === MODE.MENU) return;
+
+    g.save();
+    g.fillStyle = 'rgba(18, 12, 9, 0.84)';
+    roundRectPath(g, 774, 48, 168, 66, 8);
+    g.fill();
+    g.strokeStyle = 'rgba(196, 146, 68, 0.56)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    // Score
+    g.font = 'bold 10px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#c4ab84';
+    g.textAlign = 'left';
+    g.textBaseline = 'top';
+    g.fillText('SCORE', 788, 56);
+    g.fillText('BEST', 882, 56);
+
+    g.font = 'bold 16px "Consolas", "Courier New", monospace';
+    g.fillStyle = '#f9e7c5';
+    g.fillText(String(Math.floor(state.score)).padStart(4, '0'), 788, 70);
+    g.fillStyle = '#d4ad64';
+    g.fillText(String(Math.floor(state.highScore)).padStart(4, '0'), 882, 70);
+
+    // Furnace stability bar
+    g.font = 'bold 9px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#a89275';
+    g.fillText('STABILITY', 788, 94);
+
+    const barX = 842;
+    const barY = 95;
+    const barW = 86;
+    const barH = 8;
+    g.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    roundRectPath(g, barX, barY, barW, barH, 4);
+    g.fill();
+
+    const pct = clamp(state.stability / 100, 0, 1);
+    g.fillStyle = pct > 0.5 ? '#e6b24c' : pct > 0.25 ? '#ee7c2e' : '#e0422f';
+    if (pct > 0.01) {
+      roundRectPath(g, barX, barY, barW * pct, barH, 4);
+      g.fill();
+    }
+
+    g.restore();
+  }
+
+  function drawMenuOverlay(g) {
+    g.save();
+    // Subtle dark scrim leaving the glowing forge & bellows clearly visible
+    g.fillStyle = 'rgba(10, 6, 4, 0.34)';
+    g.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Title crest centered in upper-mid open room space
+    const cx = WIDTH * 0.5;
+    const cy = 176;
+
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+
+    // Forged title glow shadow
+    g.shadowColor = 'rgba(255, 118, 28, 0.55)';
+    g.shadowBlur = 22;
+    g.font = 'bold 52px Georgia, "Times New Roman", serif';
+    g.fillStyle = '#f8dfb0';
+    g.fillText('EMBER PYROMETER', cx, cy);
+    g.shadowBlur = 0;
+
+    // Brass hairline divider
+    const lineGrad = g.createLinearGradient(cx - 170, cy, cx + 170, cy);
+    lineGrad.addColorStop(0, 'rgba(227, 185, 99, 0)');
+    lineGrad.addColorStop(0.5, 'rgba(227, 185, 99, 0.85)');
+    lineGrad.addColorStop(1, 'rgba(227, 185, 99, 0)');
+    g.strokeStyle = lineGrad;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(cx - 175, cy + 32);
+    g.lineTo(cx + 175, cy + 32);
+    g.stroke();
+
+    // Crisp short subtitle
+    g.font = 'bold 14px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#e0be8b';
+    g.fillText('STOKE THE BELLOWS  ·  HOLD THE HEAT', cx, cy + 52);
+
+    // Start button badge
+    const pulse = 1 + Math.sin(state.time * 4) * 0.035;
+    g.save();
+    g.translate(cx, cy + 104);
+    g.scale(pulse, pulse);
+
+    const btnGrad = g.createLinearGradient(0, -22, 0, 22);
+    btnGrad.addColorStop(0, '#c86a24');
+    btnGrad.addColorStop(1, '#7d3411');
+    g.fillStyle = btnGrad;
+    roundRectPath(g, -112, -22, 224, 44, 8);
+    g.fill();
+    g.strokeStyle = '#f1cc78';
+    g.lineWidth = 2;
+    g.stroke();
+
+    g.font = 'bold 16px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#fff1d1';
+    g.fillText('ENTER  /  CLICK TO START', 0, 1);
+    g.restore();
+
+    g.restore();
+  }
+
+  function drawPausedOverlay(g) {
+    g.save();
+    g.fillStyle = 'rgba(10, 6, 4, 0.56)';
+    g.fillRect(0, 0, WIDTH, HEIGHT);
+
+    g.fillStyle = 'rgba(26, 17, 12, 0.92)';
+    roundRectPath(g, WIDTH / 2 - 140, HEIGHT / 2 - 64, 280, 128, 12);
+    g.fill();
+    g.strokeStyle = '#d4a351';
+    g.lineWidth = 2;
+    g.stroke();
+
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 30px Georgia, serif';
+    g.fillStyle = '#f7e0b5';
+    g.fillText('PAUSED', WIDTH / 2, HEIGHT / 2 - 14);
+
+    g.font = 'bold 13px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#c8af86';
+    g.fillText('PRESS P OR CLICK TO RESUME', WIDTH / 2, HEIGHT / 2 + 26);
+    g.restore();
+  }
+
+  function drawGameOverOverlay(g) {
+    g.save();
+    g.fillStyle = 'rgba(10, 5, 3, 0.62)';
+    g.fillRect(0, 0, WIDTH, HEIGHT);
+
+    g.fillStyle = 'rgba(28, 16, 12, 0.94)';
+    roundRectPath(g, WIDTH / 2 - 190, HEIGHT / 2 - 102, 380, 204, 12);
+    g.fill();
+    g.strokeStyle = '#d4a351';
+    g.lineWidth = 2;
+    g.stroke();
+
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+
+    g.font = 'bold 28px Georgia, serif';
+    g.fillStyle = '#ff8b54';
+    g.fillText(state.failReason || 'SHIFT ENDED', WIDTH / 2, HEIGHT / 2 - 58);
+
+    g.font = 'bold 16px "Consolas", monospace';
+    g.fillStyle = '#f8e6c6';
+    g.fillText(
+      `SCORE ${Math.floor(state.score)}   ·   BEST ${Math.floor(state.highScore)}`,
+      WIDTH / 2,
+      HEIGHT / 2 - 14
+    );
+
+    g.font = '13px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#c4ab84';
+    g.fillText(
+      `Time ${state.elapsed.toFixed(1)}s  ·  Pumps ${state.bellows.pumpCount}`,
+      WIDTH / 2,
+      HEIGHT / 2 + 16
+    );
+
+    const btnGrad = g.createLinearGradient(0, HEIGHT / 2 + 38, 0, HEIGHT / 2 + 78);
+    btnGrad.addColorStop(0, '#c86a24');
+    btnGrad.addColorStop(1, '#7d3411');
+    g.fillStyle = btnGrad;
+    roundRectPath(g, WIDTH / 2 - 110, HEIGHT / 2 + 40, 220, 40, 8);
+    g.fill();
+    g.strokeStyle = '#f1cc78';
+    g.lineWidth = 2;
+    g.stroke();
+
+    g.font = 'bold 14px "Trebuchet MS", sans-serif';
+    g.fillStyle = '#fff1d1';
+    g.fillText('PRESS ENTER TO RESTART', WIDTH / 2, HEIGHT / 2 + 60);
+
+    g.restore();
+  }
+
+  // Main fixed-clamped animation loop
+  let lastTimestamp = 0;
+  function gameLoop(timestamp) {
+    if (!lastTimestamp) lastTimestamp = timestamp;
+    const rawDt = (timestamp - lastTimestamp) / 1000;
+    lastTimestamp = timestamp;
+    const dt = clamp(rawDt, 0, 0.05);
+
+    update(dt);
+    render();
+    requestAnimationFrame(gameLoop);
+  }
+
+  // Boot
+  buildWorkshopBackground();
+  seedAmbientParticles();
+  updateControlLabels();
+  requestAnimationFrame(gameLoop);
+})();

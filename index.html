@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ember Pyrometer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="workshop-shell" aria-label="Ember Pyrometer game">
+    <div class="canvas-frame">
+      <canvas
+        id="game-canvas"
+        width="960"
+        height="540"
+        tabindex="0"
+        aria-label="Ember Pyrometer 2D Canvas Game"
+      >
+        Your browser does not support HTML5 Canvas.
+      </canvas>
+      <div class="hud-controls" aria-label="Game controls">
+        <button id="btn-mute" type="button" class="icon-btn" title="Toggle Audio (M)" aria-label="Toggle Audio">
+          <span id="mute-label">SFX ON</span>
+        </button>
+        <button id="btn-pause" type="button" class="icon-btn" title="Pause / Resume (P)" aria-label="Pause Game">
+          <span id="pause-label">PAUSE</span>
+        </button>
+      </div>
+    </div>
+    <footer class="control-hint" aria-hidden="true">
+      <span><kbd>A</kbd><kbd>D</kbd> / <kbd>&larr;</kbd><kbd>&rarr;</kbd> Move</span>
+      <span class="dot">&bull;</span>
+      <span><kbd>W</kbd><kbd>S</kbd> / <kbd>&uarr;</kbd><kbd>&darr;</kbd> Depth</span>
+      <span class="dot">&bull;</span>
+      <span><kbd>Space</kbd> / <kbd>E</kbd> Pump Bellows</span>
+      <span class="dot">&bull;</span>
+      <span><kbd>P</kbd> Pause</span>
+      <span class="dot">&bull;</span>
+      <span><kbd>M</kbd> Mute</span>
+    </footer>
+  </main>
+
+  <script src="game.js"></script>
+</body>
+</html>
