@@ -223,6 +223,7 @@
       pumpCount: 0,
       airPulse: 0,
     },
+    pyrometer: createPyrometerState(),
     player: {
       x: 590,
       y: 422,
@@ -253,6 +254,7 @@
     dustMotes: [],
     airStream: [],
     floorDust: [],
+    nodeSparks: [],
   };
 
   // Initialize ambient particles
@@ -342,6 +344,59 @@
     mouthX: 746,
     mouthY: 318,
   };
+
+  // Selectable high-temperature optical filament colors for the two-node pyrometer
+  const FILAMENT_COLORS = [
+    { name: 'AMBER', hex: '#ff9c2e', glow: '#ffd67d', rgb: '255, 156, 46', freq: 523.25 },
+    { name: 'CRIMSON', hex: '#ff3d33', glow: '#ff9885', rgb: '255, 61, 51', freq: 440.0 },
+    { name: 'COBALT', hex: '#33b5ff', glow: '#a3e3ff', rgb: '51, 181, 255', freq: 659.25 },
+    { name: 'VERDANT', hex: '#3de88c', glow: '#a3ffd0', rgb: '61, 232, 140', freq: 587.33 },
+  ];
+
+  // Geometry for the two-node cinder-hearth filament mechanism & slab swatch trays
+  const PYRO_NODE_RADIUS = 24;
+  const SWATCH_RADIUS = 6.8;
+  const SWATCH_SPACING = 17;
+
+  function createPyrometerState() {
+    return {
+      activeNode: 0, // 0 = Node A, 1 = Node B
+      hoveredNode: -1,
+      hoveredSwatch: null, // { nodeIndex, colorIndex }
+      resonance: false,
+      resonancePulse: 0,
+      nodes: [
+        {
+          id: 'A',
+          keyHint: '1',
+          x: 158,
+          y: 280,
+          trayX: 90,
+          trayY: 334,
+          trayW: 106,
+          trayH: 30,
+          swatchStartX: 132,
+          swatchY: 349,
+          colorIndex: 0, // Amber default
+          pulse: 0,
+        },
+        {
+          id: 'B',
+          keyHint: '2',
+          x: 262,
+          y: 280,
+          trayX: 224,
+          trayY: 334,
+          trayW: 106,
+          trayH: 30,
+          swatchStartX: 266,
+          swatchY: 349,
+          colorIndex: 2, // Cobalt default (contrasting initial colors)
+          pulse: 0,
+        },
+      ],
+    };
+  }
 
   // Pre-rendered static dark-industrial blacksmith bellows room background
   const bgCanvas = document.createElement('canvas');
@@ -1335,6 +1390,8 @@
     state.bellows.cooldown = 0;
     state.bellows.pumpCount = 0;
     state.bellows.airPulse = 0;
+    state.pyrometer = createPyrometerState();
+    state.nodeSparks = [];
     state.player.x = 590;
     state.player.y = 422;
     state.player.vx = 0;
@@ -1375,6 +1432,89 @@
       state.mode === MODE.PLAYING || state.mode === MODE.PAUSED ? 'visible' : 'hidden';
   }
 
+  function spawnNodeSparks(node, color) {
+    for (let i = 0; i < 10; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 28 + Math.random() * 68;
+      state.nodeSparks.push({
+        x: node.x,
+        y: node.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 22,
+        r: 1.5 + Math.random() * 2.1,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.35,
+        color: color.glow,
+      });
+    }
+  }
+
+  function setFilamentNodeColor(nodeIndex, colorIndex) {
+    const node = state.pyrometer.nodes[nodeIndex];
+    if (!node) return;
+    audio.unlock();
+    const wrapped =
+      ((colorIndex % FILAMENT_COLORS.length) + FILAMENT_COLORS.length) %
+      FILAMENT_COLORS.length;
+    state.pyrometer.activeNode = nodeIndex;
+    node.colorIndex = wrapped;
+    node.pulse = 1;
+
+    const col = FILAMENT_COLORS[wrapped];
+    spawnNodeSparks(node, col);
+    audio.playChime(col.freq, 0.14, 0.065);
+
+    const wasResonant = state.pyrometer.resonance;
+    state.pyrometer.resonance =
+      state.pyrometer.nodes[0].colorIndex === state.pyrometer.nodes[1].colorIndex;
+    if (state.pyrometer.resonance && !wasResonant) {
+      state.pyrometer.resonancePulse = 1;
+      spawnNodeSparks(state.pyrometer.nodes[0], col);
+      spawnNodeSparks(state.pyrometer.nodes[1], col);
+      audio.playChime(col.freq * 1.25, 0.24, 0.075);
+    }
+  }
+
+  function cycleFilamentNode(nodeIndex) {
+    const node = state.pyrometer.nodes[nodeIndex];
+    if (!node) return;
+    setFilamentNodeColor(nodeIndex, node.colorIndex + 1);
+  }
+
+  function hitTestPyrometer(px, py) {
+    // 1. Direct color swatch orbs in hearth-slab tray
+    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+      const node = state.pyrometer.nodes[ni];
+      for (let ci = 0; ci < FILAMENT_COLORS.length; ci++) {
+        const sx = node.swatchStartX + ci * SWATCH_SPACING;
+        const sy = node.swatchY;
+        if (Math.hypot(px - sx, py - sy) <= SWATCH_RADIUS + 3.5) {
+          return { type: 'swatch', nodeIndex: ni, colorIndex: ci };
+        }
+      }
+    }
+    // 2. Filament node housings inside cinder hearth
+    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+      const node = state.pyrometer.nodes[ni];
+      if (Math.hypot(px - node.x, py - node.y) <= PYRO_NODE_RADIUS + 4) {
+        return { type: 'node', nodeIndex: ni };
+      }
+    }
+    // 3. Clicking anywhere on either hearth-slab tray focuses & cycles that node
+    for (let ni = 0; ni < state.pyrometer.nodes.length; ni++) {
+      const node = state.pyrometer.nodes[ni];
+      if (
+        px >= node.trayX &&
+        px <= node.trayX + node.trayW &&
+        py >= node.trayY &&
+        py <= node.trayY + node.trayH
+      ) {
+        return { type: 'node', nodeIndex: ni };
+      }
+    }
+    return null;
+  }
+
   function triggerBellowsPump() {
     if (state.mode !== MODE.PLAYING) return;
     if (state.bellows.cooldown > 0) return;
@@ -1406,7 +1546,7 @@
   // Event listeners
   window.addEventListener('keydown', (e) => {
     const code = e.code;
-    const navKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+    const navKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'];
     if (navKeys.includes(code)) {
       e.preventDefault();
     }
@@ -1428,6 +1568,24 @@
       }
     } else if (code === 'KeyR' && state.mode === MODE.GAMEOVER) {
       startGame();
+    } else if (state.mode === MODE.PLAYING) {
+      if (code === 'Digit1' || code === 'Numpad1') {
+        cycleFilamentNode(0);
+      } else if (code === 'Digit2' || code === 'Numpad2') {
+        cycleFilamentNode(1);
+      } else if (code === 'Tab') {
+        state.pyrometer.activeNode = state.pyrometer.activeNode === 0 ? 1 : 0;
+        const active = state.pyrometer.nodes[state.pyrometer.activeNode];
+        active.pulse = Math.max(active.pulse, 0.55);
+        audio.unlock();
+        audio.playChime(392 + state.pyrometer.activeNode * 88, 0.08, 0.04);
+      } else if (code === 'KeyC') {
+        cycleFilamentNode(state.pyrometer.activeNode);
+      } else if (code === 'KeyQ') {
+        cycleFilamentNode(0);
+      } else if (code === 'KeyF') {
+        cycleFilamentNode(1);
+      }
     }
   });
 
@@ -1447,6 +1605,29 @@
     };
   }
 
+  canvas.addEventListener('pointermove', (e) => {
+    const pt = getCanvasCoords(e);
+    input.pointerX = pt.x;
+    input.pointerY = pt.y;
+    const hit = hitTestPyrometer(pt.x, pt.y);
+    if (hit && hit.type === 'swatch') {
+      state.pyrometer.hoveredSwatch = {
+        nodeIndex: hit.nodeIndex,
+        colorIndex: hit.colorIndex,
+      };
+      state.pyrometer.hoveredNode = hit.nodeIndex;
+      canvas.style.cursor = 'pointer';
+    } else if (hit && hit.type === 'node') {
+      state.pyrometer.hoveredSwatch = null;
+      state.pyrometer.hoveredNode = hit.nodeIndex;
+      canvas.style.cursor = 'pointer';
+    } else {
+      state.pyrometer.hoveredSwatch = null;
+      state.pyrometer.hoveredNode = -1;
+      canvas.style.cursor = state.mode === MODE.PLAYING ? 'default' : 'pointer';
+    }
+  });
+
   canvas.addEventListener('pointerdown', (e) => {
     canvas.focus();
     audio.unlock();
@@ -1465,6 +1646,17 @@
     }
 
     if (state.mode === MODE.PLAYING) {
+      // Check two-node cinder-hearth pyrometer & color swatches first
+      const pyroHit = hitTestPyrometer(pt.x, pt.y);
+      if (pyroHit) {
+        if (pyroHit.type === 'swatch') {
+          setFilamentNodeColor(pyroHit.nodeIndex, pyroHit.colorIndex);
+        } else {
+          cycleFilamentNode(pyroHit.nodeIndex);
+        }
+        return;
+      }
+
       // Clicking bellows pumps directly; clicking the floor sets a smooth walk target
       const distToBellows = Math.hypot(pt.x - 498, pt.y - 294);
       if (distToBellows < 165) {
@@ -1568,7 +1760,8 @@
       if (!wasOptimal) {
         audio.playChime(587, 0.14, 0.05);
       }
-      state.score += dt * 25;
+      const mult = state.pyrometer.resonance ? 1.5 : 1;
+      state.score += dt * 25 * mult;
       state.stability = clamp(state.stability + dt * 5.5, 0, 100);
     } else if (state.temperature > OVERHEAT_WARN) {
       const severity = (state.temperature - OVERHEAT_WARN) / (TEMP_MAX - OVERHEAT_WARN);
@@ -1824,6 +2017,24 @@
       }
     }
 
+    // Decay pyrometer node pulse & resonance glow
+    for (const node of state.pyrometer.nodes) {
+      node.pulse = Math.max(0, node.pulse - dt * 2.8);
+    }
+    state.pyrometer.resonancePulse = Math.max(0, state.pyrometer.resonancePulse - dt * 2.0);
+
+    // Update colored filament node sparks
+    for (let i = state.nodeSparks.length - 1; i >= 0; i--) {
+      const sp = state.nodeSparks[i];
+      sp.life += dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 90 * dt;
+      if (sp.life >= sp.maxLife) {
+        state.nodeSparks.splice(i, 1);
+      }
+    }
+
     // Player footstep dust puffs
     for (let i = state.floorDust.length - 1; i >= 0; i--) {
       const fd = state.floorDust[i];
@@ -1866,6 +2077,9 @@
 
     // 4. Firebox coals, flames, smoke wisps & rising embers
     drawFireboxContents(ctx, heatNorm, glowPower);
+
+    // 4b. Two-Node Cinder-Hearth Pyrometer Filament Mechanism & Color Swatch Trays
+    drawCinderHearthNodes(ctx, heatNorm, glowPower);
 
     // 5. Glowing annealing kiln interior, bars & live pyrometer machines
     drawKilnGlow(ctx, heatNorm, glowPower);
@@ -2138,15 +2352,26 @@
       g.fill();
     }
 
-    // 3. Status / alarm pilot lamps at bottom bezel
+    // 3. Status / alarm pilot lamps at bottom bezel (left=healthy, mid=optimal/resonance, right=overheat)
     const isCritical = state.temperature > OVERHEAT_WARN;
     const isCold = state.temperature < FREEZE_WARN;
     const alarmPulse = Math.sin(state.time * 12) > 0;
+    const nodeACol = FILAMENT_COLORS[state.pyrometer.nodes[0].colorIndex];
+    const nodeBCol = FILAMENT_COLORS[state.pyrometer.nodes[1].colorIndex];
     const lamps = [
       { x: cx + 22, on: !isCritical && !isCold, color: '#6fd87c', dim: '#1f3322' },
-      { x: cx + 45, on: state.inOptimalZone, color: '#ffd859', dim: '#382d16' },
+      { x: cx + 45, on: state.inOptimalZone || state.pyrometer.resonance, color: state.pyrometer.resonance ? nodeACol.glow : '#ffd859', dim: '#382d16' },
       { x: cx + 68, on: isCritical && alarmPulse, color: '#ff4830', dim: '#381915' },
     ];
+    // Mini dual filament sync indicator dots flanking the nameplate
+    g.fillStyle = nodeACol.hex;
+    g.beginPath();
+    g.arc(cx + 12, cy + 21.5, 2.5, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = nodeBCol.hex;
+    g.beginPath();
+    g.arc(cx + cw - 12, cy + 21.5, 2.5, 0, Math.PI * 2);
+    g.fill();
     for (const lamp of lamps) {
       g.fillStyle = lamp.on ? lamp.color : lamp.dim;
       g.beginPath();
@@ -2302,6 +2527,255 @@
       g.fill();
     }
     g.restore();
+  }
+
+  function drawCinderHearthNodes(g, heatNorm, glowPower) {
+    const py = state.pyrometer;
+    const nodeA = py.nodes[0];
+    const nodeB = py.nodes[1];
+    const colA = FILAMENT_COLORS[nodeA.colorIndex];
+    const colB = FILAMENT_COLORS[nodeB.colorIndex];
+    const isRes = py.resonance;
+
+    // 1. Color-tinted spectral wash on firebox masonry near each node
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 2; i++) {
+      const n = py.nodes[i];
+      const col = i === 0 ? colA : colB;
+      const rad = 46 + n.pulse * 18 + (isRes ? 10 : 0);
+      const wash = g.createRadialGradient(n.x, n.y, 4, n.x, n.y, rad);
+      wash.addColorStop(0, `rgba(${col.rgb}, ${0.38 + n.pulse * 0.25})`);
+      wash.addColorStop(1, `rgba(${col.rgb}, 0)`);
+      g.fillStyle = wash;
+      g.beginPath();
+      g.arc(n.x, n.y, rad, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 2. Optical filament arc / comparison bridge linking Node A & Node B across cinder hearth
+    const bridgeGrad = g.createLinearGradient(nodeA.x, nodeA.y, nodeB.x, nodeB.y);
+    bridgeGrad.addColorStop(0, colA.hex);
+    bridgeGrad.addColorStop(0.5, isRes ? '#fff7d6' : '#ffe8c2');
+    bridgeGrad.addColorStop(1, colB.hex);
+
+    const wave1 = Math.sin(state.time * (isRes ? 14 : 6)) * (isRes ? 6 : 3);
+    const wave2 = Math.cos(state.time * (isRes ? 11 : 4.5)) * (isRes ? 5 : 2.5);
+
+    g.strokeStyle = bridgeGrad;
+    g.globalAlpha = isRes ? 0.85 : 0.45 + glowPower * 0.18;
+    g.lineWidth = isRes ? 3.2 : 1.8;
+    g.beginPath();
+    g.moveTo(nodeA.x, nodeA.y);
+    g.bezierCurveTo(
+      nodeA.x + 28,
+      nodeA.y - 16 + wave1,
+      nodeB.x - 28,
+      nodeB.y - 16 - wave2,
+      nodeB.x,
+      nodeB.y
+    );
+    g.stroke();
+
+    if (isRes) {
+      // Braided harmonic second filament wave when both nodes share the same color
+      g.globalAlpha = 0.62 + py.resonancePulse * 0.35;
+      g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(nodeA.x, nodeA.y);
+      g.bezierCurveTo(
+        nodeA.x + 28,
+        nodeA.y + 14 - wave1,
+        nodeB.x - 28,
+        nodeB.y + 14 + wave2,
+        nodeB.x,
+        nodeB.y
+      );
+      g.stroke();
+    }
+    g.restore();
+
+    // 3. Riveted brass/ceramic filament node housings inside the cinder hearth
+    for (let i = 0; i < 2; i++) {
+      const n = py.nodes[i];
+      const col = i === 0 ? colA : colB;
+      const isActive = py.activeNode === i;
+      const isHovered = py.hoveredNode === i;
+      const pulseScale = 1 + n.pulse * 0.12;
+
+      g.save();
+      g.translate(n.x, n.y);
+
+      // Steel wall bracket arm anchoring node to firebox pier
+      const armDir = i === 0 ? -1 : 1;
+      g.fillStyle = '#2c2625';
+      g.fillRect(armDir === -1 ? -26 : 6, -4, 20, 8);
+      g.fillStyle = '#60534b';
+      g.beginPath();
+      g.arc(armDir * 20, 0, 1.8, 0, Math.PI * 2);
+      g.fill();
+
+      // Active / hover brass targeting reticle ring
+      if ((isActive && state.mode === MODE.PLAYING) || isHovered) {
+        g.strokeStyle = isHovered ? '#ffffff' : col.glow;
+        g.lineWidth = isHovered ? 2.2 : 1.5;
+        g.setLineDash([4, 3]);
+        g.beginPath();
+        g.arc(0, 0, PYRO_NODE_RADIUS + 2 + Math.sin(state.time * 6) * 1.4, 0, Math.PI * 2);
+        g.stroke();
+        g.setLineDash([]);
+      }
+
+      g.scale(pulseScale, pulseScale);
+
+      // Outer riveted brass casing ring
+      g.fillStyle = '#1b1513';
+      g.beginPath();
+      g.arc(0, 0, 18, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = isActive ? '#e3b963' : '#9c7134';
+      g.lineWidth = 2.6;
+      g.stroke();
+
+      // Ceramic dark glass recessed lens cavity
+      const lensGrad = g.createRadialGradient(0, 0, 2, 0, 0, 15);
+      lensGrad.addColorStop(0, col.glow);
+      lensGrad.addColorStop(0.55, `rgba(${col.rgb}, 0.72)`);
+      lensGrad.addColorStop(1, '#120d0c');
+      g.fillStyle = lensGrad;
+      g.beginPath();
+      g.arc(0, 0, 14.5, 0, Math.PI * 2);
+      g.fill();
+
+      // Coiled glowing filament wire inside node housing
+      g.strokeStyle = '#fff9e6';
+      g.lineWidth = 2.1;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(-8, 6);
+      g.lineTo(-4, -5);
+      g.lineTo(0, 5);
+      g.lineTo(4, -5);
+      g.lineTo(8, 6);
+      g.stroke();
+
+      // Tiny ceramic top/bottom insulator caps
+      g.fillStyle = '#383230';
+      roundRectPath(g, -6, -19, 12, 4, 1.5);
+      g.fill();
+      roundRectPath(g, -6, 15, 12, 4, 1.5);
+      g.fill();
+
+      g.restore();
+
+      // Crisp floating hotkey pill directly above node
+      g.save();
+      g.fillStyle = 'rgba(18, 12, 9, 0.88)';
+      roundRectPath(g, n.x - 18, n.y - 38, 36, 14, 4);
+      g.fill();
+      g.strokeStyle = isActive || isHovered ? col.glow : 'rgba(180, 130, 56, 0.55)';
+      g.lineWidth = 1.2;
+      g.stroke();
+      g.font = 'bold 8.5px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#f8e6c6';
+      g.fillText(`${n.id} [${n.keyHint}]`, n.x, n.y - 30.8);
+      g.restore();
+    }
+
+    // 4. Interactive color-filament swatch trays mounted on the hearth stone apron slab
+    for (let i = 0; i < 2; i++) {
+      const n = py.nodes[i];
+      const isActive = py.activeNode === i;
+      g.save();
+      g.fillStyle = 'rgba(18, 14, 13, 0.92)';
+      roundRectPath(g, n.trayX, n.trayY, n.trayW, n.trayH, 5);
+      g.fill();
+      g.strokeStyle = isActive ? '#e3b963' : '#534945';
+      g.lineWidth = isActive ? 1.8 : 1.2;
+      g.stroke();
+
+      // Node label on left end of tray
+      g.font = 'bold 9.5px "Trebuchet MS", sans-serif';
+      g.fillStyle = isActive ? '#ffe099' : '#b89f7c';
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillText(`${n.id}[${n.keyHint}]`, n.trayX + 8, n.swatchY + 0.5);
+
+      // 4 selectable circular color swatch orbs
+      for (let ci = 0; ci < FILAMENT_COLORS.length; ci++) {
+        const fc = FILAMENT_COLORS[ci];
+        const sx = n.swatchStartX + ci * SWATCH_SPACING;
+        const sy = n.swatchY;
+        const selected = n.colorIndex === ci;
+        const hovered =
+          py.hoveredSwatch &&
+          py.hoveredSwatch.nodeIndex === i &&
+          py.hoveredSwatch.colorIndex === ci;
+
+        if (selected || hovered) {
+          g.strokeStyle = hovered ? '#ffffff' : fc.glow;
+          g.lineWidth = hovered ? 2.2 : 1.7;
+          g.beginPath();
+          g.arc(sx, sy, SWATCH_RADIUS + 2.2, 0, Math.PI * 2);
+          g.stroke();
+        }
+
+        g.fillStyle = selected ? fc.glow : fc.hex;
+        g.globalAlpha = selected || hovered ? 1 : 0.72;
+        g.beginPath();
+        g.arc(sx, sy, SWATCH_RADIUS - 0.6, 0, Math.PI * 2);
+        g.fill();
+        g.globalAlpha = 1;
+
+        // Crisp glass specular dot
+        g.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        g.beginPath();
+        g.arc(sx - 2, sy - 2, 1.5, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    // 5. Center status diamond bridge link between Node A & Node B trays
+    const lx = 210;
+    const ly = 349;
+    g.save();
+    g.translate(lx, ly);
+    g.rotate(Math.PI / 4);
+    g.fillStyle = isRes ? colA.glow : '#2c221e';
+    roundRectPath(g, -7, -7, 14, 14, 2);
+    g.fill();
+    g.strokeStyle = isRes ? '#fff3c4' : '#8c6934';
+    g.lineWidth = 1.6;
+    g.stroke();
+    g.restore();
+
+    if (isRes) {
+      g.save();
+      g.font = 'bold 8px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = colA.glow;
+      g.fillText('SYNC ×1.5', 210, 326);
+      g.restore();
+    }
+
+    // 6. Colored filament spark bursts
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    for (const sp of state.nodeSparks) {
+      const t = sp.life / sp.maxLife;
+      g.globalAlpha = (1 - t) * 0.9;
+      g.fillStyle = sp.color;
+      g.beginPath();
+      g.arc(sp.x, sp.y, sp.r * (1 - t * 0.4), 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+
+    void heatNorm;
   }
 
   function drawAnimatedBellows(g, compression, glowPower) {
@@ -3099,6 +3573,33 @@
     g.textAlign = 'center';
     g.textBaseline = 'bottom';
     g.fillText(`${Math.round(state.temperature)} °C`, cx, 117);
+
+    // Live twin filament color indicator gems tucked in lower corners of brass dial plate
+    const gemA = FILAMENT_COLORS[state.pyrometer.nodes[0].colorIndex];
+    const gemB = FILAMENT_COLORS[state.pyrometer.nodes[1].colorIndex];
+    g.fillStyle = gemA.hex;
+    g.beginPath();
+    g.arc(42, 108, 4.4, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = gemA.glow;
+    g.lineWidth = 1.1;
+    g.stroke();
+
+    g.fillStyle = gemB.hex;
+    g.beginPath();
+    g.arc(186, 108, 4.4, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = gemB.glow;
+    g.lineWidth = 1.1;
+    g.stroke();
+
+    if (state.pyrometer.resonance) {
+      g.font = 'bold 8px "Trebuchet MS", sans-serif';
+      g.fillStyle = gemA.glow;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('SYNC', cx, 84);
+    }
 
     g.restore();
   }
