@@ -310,6 +310,57 @@
         // Ignore playback errors
       }
     },
+    playDraftWarning() {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(196, now);
+        osc.frequency.linearRampToValueAtTime(148, now + 0.22);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.06, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.32);
+      } catch {
+        // Ignore playback errors
+      }
+    },
+    playDraftGust(dir = 1) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime;
+        const dur = 0.72;
+        const bufLen = Math.floor(this.ctx.sampleRate * dur);
+        const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufLen; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.sin((i / bufLen) * Math.PI);
+        }
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(dir > 0 ? 180 : 320, now);
+        filter.frequency.exponentialRampToValueAtTime(dir > 0 ? 480 : 210, now + dur * 0.45);
+        filter.frequency.exponentialRampToValueAtTime(140, now + dur);
+        filter.Q.value = 1.8;
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.11, now + 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start(now);
+      } catch {
+        // Ignore playback errors
+      }
+    },
   };
 
   // Input tracking
@@ -348,6 +399,7 @@
     pyrometer: createPyrometerState(),
     kiln: createKilnZoneState(0),
     physics: createPhysicsState(1),
+    draft: createDraftState(1),
     tutorial: createTutorialState(),
     player: {
       x: 590,
@@ -600,6 +652,21 @@
       rotateGravityClockwise();
     }
     void actionName;
+  }
+
+  function createDraftState(level = 1) {
+    return {
+      enabled: level >= 2,
+      phase: 'IDLE', // 'IDLE' | 'WARNING' | 'ACTIVE' | 'COOLDOWN'
+      timer: level >= 2 ? Math.max(2.6, 5.2 - (level - 2) * 0.45) : 0,
+      duration: 2.2,
+      dir: Math.random() < 0.5 ? 1 : -1, // +1 left→right, -1 right→left
+      strength: 0, // 0..1 smooth gust intensity envelope
+      pushSpeed: 118 + Math.max(0, level - 2) * 24,
+      turbulencePhase: 0,
+      particles: [],
+      count: 0,
+    };
   }
 
   function createTutorialState() {
@@ -1758,6 +1825,7 @@
     state.pyrometer = createPyrometerState();
     state.kiln = createKilnZoneState(0);
     state.physics = createPhysicsState(1);
+    state.draft = createDraftState(1);
     state.tutorial = createTutorialState();
     applyKilnZoneTargets(0);
     evaluateKilnColorMatch(false);
@@ -2019,7 +2087,7 @@
     }
 
     // Prepare next kiln recipe behind the victory dialog
-    const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
+    const nextIdx = (state.kiln.zoneIndex + 1) % KILN_ZONES.length;
     applyKilnZoneTargets(nextIdx);
     evaluateKilnColorMatch(false);
 
@@ -2051,6 +2119,7 @@
     const nextLevel = Math.max(state.completedLevel + 1, state.level + 1);
     state.level = nextLevel;
     state.physics = createPhysicsState(nextLevel);
+    state.draft = createDraftState(nextLevel);
     state.mode = MODE.PLAYING;
     state.flashAlpha = 0.2;
     state.screenShake = 0;
@@ -2069,7 +2138,7 @@
     // Prepare next level's pyrometer node count (Level 1 = 2 nodes, Level 2+ = 4-node sequence!)
     const nextNodeCount = nextLevel >= 2 ? 4 : 2;
     state.pyrometer = createPyrometerState(nextNodeCount);
-    const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
+    const nextIdx = (state.kiln.zoneIndex + 1) % KILN_ZONES.length;
     applyKilnZoneTargets(nextIdx);
     // Ensure players always start a 4-node zone with an active puzzle to solve
     if (nextNodeCount === 4) {
@@ -2143,7 +2212,7 @@
     }
 
     // Pick next distinct kiln zone recipe inside the current level
-    const nextIdx = (k.zoneIndex + 1) % KILN_ZONES.length;
+    const nextIdx = (state.kiln.zoneIndex + 1) % KILN_ZONES.length;
     applyKilnZoneTargets(nextIdx);
     showKilnFeedback(`ZONE LOCKED! +150 · NEXT: ${k.name}`, '#ffe066', 2.0);
     audio.playZoneComplete();
@@ -2624,9 +2693,124 @@
       }
     }
 
+    // 4b. Active dying charcoal drafts (Level 2+ environmental hazards)
+    updateCharcoalDrafts(dt);
+
     // Keep responsive HTML HUD synchronized at ~12 Hz during play
     syncDomHud(false);
     input.justPressed.clear();
+  }
+
+  function updateCharcoalDrafts(dt) {
+    const dr = state.draft;
+    const ph = state.physics;
+    if (!dr) return;
+
+    if (!dr.enabled) {
+      dr.phase = 'IDLE';
+      dr.strength = 0;
+      ph.draftLabel = 'OFF';
+      ph.draftWindX = 0;
+      if (dr.particles.length > 0) dr.particles.length = 0;
+      return;
+    }
+
+    dr.turbulencePhase += dt;
+    dr.timer -= dt;
+
+    if (dr.phase === 'IDLE') {
+      dr.strength = damp(dr.strength, 0, 8, dt);
+      ph.draftLabel = 'CALM';
+      ph.draftWindX = dr.dir * 12;
+      if (dr.timer <= 0) {
+        dr.phase = 'WARNING';
+        dr.dir = dr.count % 2 === 0 ? -1 : 1;
+        dr.duration = 2.1; // clear 2.1s telegraph warning before gust hits!
+        dr.timer = dr.duration;
+        ph.draftLabel = 'WARN!';
+        audio.playDraftWarning();
+      }
+    } else if (dr.phase === 'WARNING') {
+      dr.strength = damp(dr.strength, 0.06, 6, dt);
+      ph.draftLabel = 'WARN!';
+      ph.draftWindX = dr.dir * 26;
+      // Precursor swirling soot embers warn the player of direction
+      if (Math.random() < dt * 16) {
+        dr.particles.push({
+          x: dr.dir > 0 ? 18 : WIDTH - 18,
+          y: 260 + Math.random() * 240,
+          vx: dr.dir * (110 + Math.random() * 90),
+          vy: (Math.random() - 0.5) * 28,
+          len: 10 + Math.random() * 14,
+          size: 1.5 + Math.random() * 1.8,
+          life: 0,
+          maxLife: 0.75 + Math.random() * 0.45,
+          isEmber: Math.random() < 0.45,
+          isWarn: true,
+        });
+      }
+      if (dr.timer <= 0) {
+        dr.phase = 'ACTIVE';
+        dr.duration = Math.min(3.8, 2.7 + (state.level - 2) * 0.25);
+        dr.timer = dr.duration;
+        dr.count += 1;
+        ph.draftLabel = 'GUST!';
+        state.screenShake = Math.min(7, state.screenShake + 2.6);
+        audio.playDraftGust(dr.dir);
+        showKilnFeedback(
+          `CHARCOAL DRAFT ${dr.dir > 0 ? '→' : '←'} · BRACE!`,
+          '#ffaa5c',
+          1.5
+        );
+      }
+    } else if (dr.phase === 'ACTIVE') {
+      dr.strength = damp(dr.strength, 1.0, 5.5, dt);
+      ph.draftLabel = dr.dir > 0 ? 'GUST →' : 'GUST ←';
+      ph.draftWindX = dr.dir * (85 + Math.max(0, state.level - 2) * 18);
+      // Dying charcoal drafts slightly chill the hearth forge and nudge core embers
+      state.temperature = clamp(state.temperature - 14 * dt * dr.strength, TEMP_MIN, TEMP_MAX);
+
+      // Dense soot streaks and dying crimson-orange charcoal ember flecks
+      if (Math.random() < dt * 42) {
+        dr.particles.push({
+          x: dr.dir > 0 ? -20 : WIDTH + 20,
+          y: 120 + Math.random() * (HEIGHT - 145),
+          vx: dr.dir * (310 + Math.random() * 210),
+          vy: (Math.random() - 0.5) * 44,
+          len: 18 + Math.random() * 34,
+          size: 1.6 + Math.random() * 2.5,
+          life: 0,
+          maxLife: 1.1 + Math.random() * 0.65,
+          isEmber: Math.random() < 0.42,
+          isWarn: false,
+        });
+      }
+      if (dr.timer <= 0) {
+        dr.phase = 'COOLDOWN';
+        dr.timer = 0.9;
+        ph.draftLabel = 'EASING';
+      }
+    } else {
+      dr.strength = damp(dr.strength, 0, 4.2, dt);
+      ph.draftLabel = 'EASING';
+      ph.draftWindX = dr.dir * 20 * dr.strength;
+      if (dr.timer <= 0) {
+        dr.phase = 'IDLE';
+        dr.timer = Math.max(2.6, 5.0 - (state.level - 2) * 0.45);
+        ph.draftLabel = 'CALM';
+      }
+    }
+
+    // Update draft soot & dying charcoal ember particles
+    for (let i = dr.particles.length - 1; i >= 0; i--) {
+      const pt = dr.particles[i];
+      pt.life += dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt + Math.sin(dr.turbulencePhase * 8 + i) * 14 * dt;
+      if (pt.life >= pt.maxLife || pt.x < -60 || pt.x > WIDTH + 60) {
+        dr.particles.splice(i, 1);
+      }
+    }
   }
 
   function getObjectiveText() {
@@ -2644,6 +2828,9 @@
     }
     if (state.mode === MODE.GAMEOVER) {
       return `${state.failReason || 'Shift ended'} — Press ENTER or R to restart.`;
+    }
+    if (state.draft && state.draft.enabled && state.draft.phase === 'WARNING') {
+      return `⚠ DRAFT INCOMING (${state.draft.dir > 0 ? '→ RIGHT' : '← LEFT'} in ${state.draft.timer.toFixed(1)}s)! Brace movement & hold filament lock.`;
     }
     if (k.tempState === 'CRITICAL') {
       const seqLabel = (k.reqSeq || [k.reqA, k.reqB])
@@ -2898,9 +3085,24 @@
     const pullX = ph.gx * pullMag;
     const pullY = ph.gy * pullMag;
 
+    // Active dying charcoal draft push affecting player movement & repositioning
+    const dr = state.draft;
+    let draftForceX = 0;
+    let draftForceY = 0;
+    if (dr && dr.enabled && dr.strength > 0.01) {
+      const gustOsc = 0.85 + Math.sin(dr.turbulencePhase * 7.5) * 0.15;
+      draftForceX = dr.dir * dr.pushSpeed * dr.strength * gustOsc;
+      draftForceY = Math.sin(dr.turbulencePhase * 5.2) * 28 * dr.strength;
+      // If gravity is sideways, rotate part of draft force so it feels anchored to room physics
+      if (ph.gravityStep === 1 || ph.gravityStep === 3) {
+        draftForceX *= 0.8;
+        draftForceY += dr.dir * 20 * dr.strength;
+      }
+    }
+
     // Frame-rate-independent acceleration and deceleration damping
-    const targetVx = moveX * p.speedX * speedMult + pullX;
-    const targetVy = moveY * p.speedY * speedMult + pullY;
+    const targetVx = moveX * p.speedX * speedMult + pullX + draftForceX;
+    const targetVy = moveY * p.speedY * speedMult + pullY + draftForceY;
     const rateX = Math.abs(targetVx) > Math.abs(p.vx) ? p.accelRate : p.decelRate;
     const rateY = Math.abs(targetVy) > Math.abs(p.vy) ? p.accelRate : p.decelRate;
     p.vx = damp(p.vx, targetVx, rateX, dt);
@@ -3184,6 +3386,9 @@
 
     // 10. Floating workshop dust motes
     drawDustMotes(ctx, glowPower);
+
+    // 10b. Active dying charcoal draft warnings, wind lanes & rushing ash/ember gusts
+    drawCharcoalDrafts(ctx);
 
     // 11. Subtle diegetic vignette + overheating tint
     drawAtmosphereOverlay(ctx, heatNorm);
@@ -4809,6 +5014,133 @@
     g.lineTo(14, -22);
     g.stroke();
 
+    g.restore();
+  }
+
+  function drawCharcoalDrafts(g) {
+    const dr = state.draft;
+    if (!dr || !dr.enabled || state.mode === MODE.MENU) return;
+
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 11);
+
+    // 1. WARNING TELEGRAPH PHASE (clear visual cue before gust hits!)
+    if (dr.phase === 'WARNING' && state.mode === MODE.PLAYING) {
+      g.save();
+      // Subtle amber-soot wind lane bands across the walkable floor
+      const laneGrad = g.createLinearGradient(
+        dr.dir > 0 ? 0 : WIDTH,
+        0,
+        dr.dir > 0 ? WIDTH : 0,
+        0
+      );
+      laneGrad.addColorStop(0, `rgba(255, 136, 48, ${0.22 + pulse * 0.14})`);
+      laneGrad.addColorStop(0.55, `rgba(255, 118, 36, ${0.06 + pulse * 0.04})`);
+      laneGrad.addColorStop(1, 'rgba(255, 118, 36, 0)');
+      g.fillStyle = laneGrad;
+      g.fillRect(0, FLOOR_BOUNDS.minY - 8, WIDTH, HEIGHT - (FLOOR_BOUNDS.minY - 8));
+
+      // Scrolling directional chevrons along the floor lanes indicating gust direction
+      const shift = ((state.time * 150) % 90) * dr.dir;
+      g.strokeStyle = `rgba(255, 188, 92, ${0.32 + pulse * 0.35})`;
+      g.lineWidth = 2.4;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      const chevronGlyph = dr.dir > 0 ? 1 : -1;
+      for (const laneY of [404, 444, 484]) {
+        for (let cx = 60; cx < WIDTH - 40; cx += 130) {
+          const x = ((cx + shift + WIDTH) % WIDTH);
+          g.beginPath();
+          g.moveTo(x - 7 * chevronGlyph, laneY - 7);
+          g.lineTo(x + 6 * chevronGlyph, laneY);
+          g.lineTo(x - 7 * chevronGlyph, laneY + 7);
+          g.stroke();
+        }
+      }
+
+      // Flashing originating wall edge bar
+      g.fillStyle = `rgba(255, 128, 38, ${0.38 + pulse * 0.42})`;
+      if (dr.dir > 0) g.fillRect(0, 0, 8, HEIGHT);
+      else g.fillRect(WIDTH - 8, 0, 8, HEIGHT);
+
+      // Clear warning callout banner directly below kiln plaque
+      const secs = Math.max(0.1, dr.timer).toFixed(1);
+      const bw = 290;
+      const bx = WIDTH * 0.5 - bw * 0.5;
+      const by = 128;
+      g.fillStyle = 'rgba(34, 16, 10, 0.94)';
+      roundRectPath(g, bx, by, bw, 24, 6);
+      g.fill();
+      g.strokeStyle = `rgba(255, 164, 62, ${0.65 + pulse * 0.35})`;
+      g.lineWidth = 1.6;
+      g.stroke();
+      g.font = 'bold 10.5px "Trebuchet MS", sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#ffd996';
+      g.fillText(
+        `⚠ CHARCOAL DRAFT ${dr.dir > 0 ? '→ RIGHT' : '← LEFT'} IN ${secs}s`,
+        WIDTH * 0.5,
+        by + 12.5
+      );
+      g.restore();
+    }
+
+    // 2. ACTIVE GUST haze overlay & subtle push cue next to player
+    if (dr.strength > 0.05) {
+      g.save();
+      const haze = g.createLinearGradient(
+        dr.dir > 0 ? 0 : WIDTH,
+        0,
+        dr.dir > 0 ? WIDTH : 0,
+        0
+      );
+      haze.addColorStop(0, `rgba(24, 14, 10, ${0.28 * dr.strength})`);
+      haze.addColorStop(0.6, `rgba(180, 68, 22, ${0.08 * dr.strength})`);
+      haze.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      g.fillStyle = haze;
+      g.fillRect(0, 0, WIDTH, HEIGHT);
+
+      if (dr.phase === 'ACTIVE' && state.mode === MODE.PLAYING) {
+        // Subtle wind arrow near player chest showing active push vector
+        const p = state.player;
+        const wx = p.x - dr.dir * 32;
+        const wy = p.y - 42;
+        g.strokeStyle = `rgba(255, 198, 118, ${0.62 * dr.strength})`;
+        g.lineWidth = 2.0;
+        g.beginPath();
+        g.moveTo(wx - dr.dir * 16, wy);
+        g.lineTo(wx, wy);
+        g.lineTo(wx - dr.dir * 5, wy - 4);
+        g.moveTo(wx, wy);
+        g.lineTo(wx - dr.dir * 5, wy + 4);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // 3. Swirling soot streaks & dying charcoal ember particles
+    g.save();
+    for (const pt of dr.particles) {
+      const t = pt.life / pt.maxLife;
+      const alpha = (1 - t) * (pt.isWarn ? 0.52 : 0.72);
+      if (pt.isEmber) {
+        g.fillStyle = `rgba(255, 118, 38, ${alpha})`;
+        g.beginPath();
+        g.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = `rgba(255, 222, 142, ${alpha * 0.75})`;
+        g.beginPath();
+        g.arc(pt.x, pt.y, pt.size * 0.45, 0, Math.PI * 2);
+        g.fill();
+      } else {
+        g.strokeStyle = `rgba(110, 88, 76, ${alpha * 0.65})`;
+        g.lineWidth = 1.6;
+        g.beginPath();
+        g.moveTo(pt.x - pt.len * dr.dir, pt.y);
+        g.lineTo(pt.x, pt.y);
+        g.stroke();
+      }
+    }
     g.restore();
   }
 
